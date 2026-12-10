@@ -23,6 +23,13 @@ import { PostFlashChecklistView } from './components/PostFlashChecklistView';
 import { SecurityAndBuildView } from './components/SecurityAndBuildView';
 import { FIRMWARE_CATALOG, X99_HARDWARE_PROFILES } from './data/x99Profiles';
 import {
+  invokeBackupOriginalBios,
+  invokeCheckRuntimeEnv,
+  invokeProbeHardware,
+  invokeToggleWin11Mcupdate,
+  isNativeTauriRuntime,
+} from './services/tauriBridge';
+import {
   ActiveTab,
   AuditLogEntry,
   BackupVerificationState,
@@ -190,6 +197,40 @@ export default function App() {
     []
   );
 
+  // When running inside the compiled Windows Tauri v2 .exe, inspect real SMBIOS & bin/FPTW64.exe
+  useEffect(() => {
+    if (!isNativeTauriRuntime()) return;
+    let active = true;
+    (async () => {
+      try {
+        const env = await invokeCheckRuntimeEnv();
+        if (!active || !env) return;
+        appendLog(
+          'PROBE',
+          env.fptw64Found ? 'SUCCESS' : 'WARN',
+          env.fptw64Found
+            ? `已连接 Rust 原生后端，检出 bin/FPTW64.exe`
+            : `已连接 Rust 原生后端，但未在 ${env.fptw64Path} 找到 FPTW64.exe`,
+          env.fptw64Sha256 ? `FPTW64 SHA-256: ${env.fptw64Sha256}` : '请将 Intel FPTW64.exe 放入同级 bin/ 目录'
+        );
+        const probe = await invokeProbeHardware();
+        if (!active || !probe) return;
+        appendLog(
+          'PROBE',
+          'INFO',
+          `本机只读 SMBIOS 体检：${probe.vendor} ${probe.boardModel} (${probe.topology === 'DUAL_SOCKET' ? '双路' : '单路'})`,
+          `BIOS ${probe.biosVersion} · ${probe.cpuModel} · ${probe.windowsVersion}`
+        );
+      } catch (err) {
+        if (!active) return;
+        appendLog('PROBE', 'WARN', `Rust 原生环境检测异常：${String(err)}`);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [appendLog]);
+
   const handleSelectProfile = (nextId: string) => {
     const nextProfile = X99_HARDWARE_PROFILES.find((p) => p.id === nextId);
     if (!nextProfile) return;
@@ -296,6 +337,40 @@ export default function App() {
       ...EMPTY_BACKUP,
       status: 'RUNNING',
     });
+
+    if (isNativeTauriRuntime()) {
+      try {
+        const res = await invokeBackupOriginalBios(
+          profile.fid,
+          switches.autoGenerateRestoreBat
+        );
+        if (res) {
+          setBackup({
+            status: res.hashesMatch && res.blankCheckPassed ? 'VERIFIED' : 'FAILED',
+            filePath: res.filePath,
+            fileSizeBytes: res.fileSizeBytes,
+            dumpAHash: res.dumpAHash,
+            dumpBHash: res.dumpBHash,
+            hashesMatch: res.hashesMatch,
+            blankCheckPassed: res.blankCheckPassed,
+            timestamp: res.timestamp,
+            source: 'FPTW64_READ',
+          });
+          appendLog(
+            'BACKUP',
+            'SUCCESS',
+            `Rust 后端原厂备份与双向校验通过：${res.filePath}`,
+            `SHA-256 ${shortHash(res.dumpAHash)}`
+          );
+          return;
+        }
+      } catch (err) {
+        setBackup({ ...EMPTY_BACKUP, status: 'FAILED' });
+        appendLog('BACKUP', 'BLOCK', `Rust 后端原厂备份失败：${String(err)}`);
+        return;
+      }
+    }
+
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
     const targetPath = `bak\\${profile.fid}_orig_${stamp}.bin`;
 
@@ -353,6 +428,19 @@ export default function App() {
   const handleUpdateSwitches = (patch: Partial<OperationalSwitches>, logMessage: string) => {
     setSwitches((prev) => ({ ...prev, ...patch }));
     appendLog('SWITCH', 'INFO', logMessage);
+
+    if (
+      typeof patch.win11McupdateDisabled === 'boolean' &&
+      isNativeTauriRuntime()
+    ) {
+      invokeToggleWin11Mcupdate(patch.win11McupdateDisabled)
+        .then((msg) => {
+          if (msg) appendLog('SWITCH', 'SUCCESS', msg);
+        })
+        .catch((err) => {
+          appendLog('SWITCH', 'BLOCK', `Win11 微码开关执行失败：${String(err)}`);
+        });
+    }
   };
 
   const handleFlashComplete = useCallback(() => {
