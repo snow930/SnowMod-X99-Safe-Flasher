@@ -1,0 +1,8 @@
+{
+  "name": "SnowMod X99 安全助手",
+  "description": "面向 X99 平台众测的轻量级 BIOS 安全刷写与硬件体检助手，内置 $FID 硬性锁定、强制原厂备份双向校验、鸡血微码开关与透明构建校验。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
