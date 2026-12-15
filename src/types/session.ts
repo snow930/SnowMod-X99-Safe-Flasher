@@ -89,3 +89,30 @@ export interface RuntimeEnvStatus {
   mcupdateDllActive: boolean;
   mcupdateBackupExists: boolean;
 }
+export interface ManifestVariant {
+  name: string;
+  role: string;
+  size: number;
+  sha256: string;
+  url: string;
+}
+
+export interface ManifestBoard {
+  id: string;
+  name: string;
+  fid: string | null;
+  status: string;
+  sockets: number | null;
+  expectedMemory: string | null;
+  expectedProductRegex: string | null;
+  sharedFidSiblings: string[];
+  pcbCheckNote: string;
+  variants: ManifestVariant[];
+}
+
+export interface Manifest {
+  schemaVersion: number;
+  generatedAt: string;
+  boardCount: number;
+  boards: ManifestBoard[];
+}

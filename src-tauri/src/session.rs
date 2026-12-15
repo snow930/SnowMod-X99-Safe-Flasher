@@ -106,10 +106,18 @@ pub struct GateError {
 
 impl GateError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self { code: code.to_string(), message: message.into(), detail: None }
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            detail: None,
+        }
     }
     pub fn with_detail(code: &str, message: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { code: code.to_string(), message: message.into(), detail: Some(detail.into()) }
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            detail: Some(detail.into()),
+        }
     }
 }
 
@@ -152,7 +160,11 @@ impl Session {
 
     pub fn stage(&self) -> &'static str {
         if let Some(f) = &self.flash {
-            if f.success && f.verified { "complete" } else { "failed" }
+            if f.success && f.verified {
+                "complete"
+            } else {
+                "failed"
+            }
         } else if self.armed {
             "armed"
         } else if self.backup.is_some() {
@@ -227,7 +239,10 @@ pub fn build_gates(s: &Session) -> Vec<GateView> {
         },
         _ => None,
     };
-    let fid_ok = fid_pair.as_ref().map(|(a, b)| a.eq_ignore_ascii_case(b)).unwrap_or(false);
+    let fid_ok = fid_pair
+        .as_ref()
+        .map(|(a, b)| a.eq_ignore_ascii_case(b))
+        .unwrap_or(false);
     let artifact_ok = s
         .artifact
         .as_ref()
@@ -245,14 +260,20 @@ pub fn build_gates(s: &Session) -> Vec<GateView> {
             id: "probe".into(),
             label: "只读硬件体检完成".into(),
             ok: probe_ok,
-            detail: if probe_ok { "已取得 SMBIOS 与 FPT 只读信息".into() } else { "尚未完成只读体检".into() },
+            detail: if probe_ok {
+                "已取得 SMBIOS 与 FPT 只读信息".into()
+            } else {
+                "尚未完成只读体检".into()
+            },
         },
         GateView {
             id: "fid".into(),
             label: "$FID 指纹匹配".into(),
             ok: fid_ok,
             detail: match (&fid_pair, time_ok) {
-                (Some((pf, af)), _) if pf.eq_ignore_ascii_case(af) => format!("主板 {} = 固件 {}", pf, af),
+                (Some((pf, af)), _) if pf.eq_ignore_ascii_case(af) => {
+                    format!("主板 {} = 固件 {}", pf, af)
+                }
                 (Some((pf, af)), _) => format!("不匹配：主板 {} ≠ 固件 {}", pf, af),
                 _ => "尚未同时取得主板 $FID 与固件 $FID".into(),
             },
@@ -261,19 +282,31 @@ pub fn build_gates(s: &Session) -> Vec<GateView> {
             id: "artifact".into(),
             label: "固件完整性校验".into(),
             ok: artifact_ok,
-            detail: if artifact_ok { "镜像非空白且已计算 SHA-256".into() } else { "未选择或未校验固件".into() },
+            detail: if artifact_ok {
+                "镜像非空白且已计算 SHA-256".into()
+            } else {
+                "未选择或未校验固件".into()
+            },
         },
         GateView {
             id: "backup".into(),
             label: "bak/ 原厂备份双向校验".into(),
             ok: backup_ok,
-            detail: if backup_ok { "两次回读 SHA-256 一致，非空白".into() } else { "尚未完成原厂备份".into() },
+            detail: if backup_ok {
+                "两次回读 SHA-256 一致，非空白".into()
+            } else {
+                "尚未完成原厂备份".into()
+            },
         },
         GateView {
             id: "mode".into(),
             label: "刷写模式与 ME 锁".into(),
             ok: mode_ok,
-            detail: if mode_ok { format!("当前模式 {}", s.flash_mode) } else { "ME / FD 已锁定，禁止 FULL".into() },
+            detail: if mode_ok {
+                format!("当前模式 {}", s.flash_mode)
+            } else {
+                "ME / FD 已锁定，禁止 FULL".into()
+            },
         },
     ]
 }
@@ -287,15 +320,29 @@ mod tests {
     use super::*;
 
     fn probe_with_fid(fid: &str) -> HardwareProbeResult {
-        HardwareProbeResult { fid: Some(fid.to_string()), me_status: "UNLOCKED".to_string(), ..Default::default() }
+        HardwareProbeResult {
+            fid: Some(fid.to_string()),
+            me_status: "UNLOCKED".to_string(),
+            ..Default::default()
+        }
     }
 
     fn artifact_with_fid(fid: &str) -> ArtifactView {
-        ArtifactView { detected_fid: Some(fid.to_string()), sha256: "a".repeat(64), size_bytes: 16, is_blank_or_corrupt: false, ..Default::default() }
+        ArtifactView {
+            detected_fid: Some(fid.to_string()),
+            sha256: "a".repeat(64),
+            size_bytes: 16,
+            is_blank_or_corrupt: false,
+            ..Default::default()
+        }
     }
 
     fn backup() -> BackupProofView {
-        BackupProofView { sha256: "b".repeat(64), size_bytes: 16, ..Default::default() }
+        BackupProofView {
+            sha256: "b".repeat(64),
+            size_bytes: 16,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -336,10 +383,16 @@ mod tests {
         s.artifact = Some(artifact_with_fid("AAA"));
         s.backup = Some(backup());
         s.flash_mode = "FULL".to_string();
-        let g = build_gates(&s).into_iter().find(|g| g.id == "mode").unwrap();
+        let g = build_gates(&s)
+            .into_iter()
+            .find(|g| g.id == "mode")
+            .unwrap();
         assert!(!g.ok);
         s.flash_mode = "BIOS_ONLY".to_string();
-        let g2 = build_gates(&s).into_iter().find(|g| g.id == "mode").unwrap();
+        let g2 = build_gates(&s)
+            .into_iter()
+            .find(|g| g.id == "mode")
+            .unwrap();
         assert!(g2.ok);
     }
 }

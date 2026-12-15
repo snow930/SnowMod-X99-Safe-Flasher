@@ -2,6 +2,7 @@ import type {
   ArtifactView,
   FlasherSnapshot,
   GateError,
+  Manifest,
   RuntimeEnvStatus,
 } from '../types/session';
 
@@ -76,4 +77,15 @@ export function asGateError(err: unknown): GateError {
     return { code: e.code ?? 'unknown', message: e.message, detail: e.detail ?? null };
   }
   return { code: 'unknown', message: String(err) };
+}
+export async function invokeGetManifest(): Promise<Manifest> {
+  return requireInvoke()<Manifest>('get_manifest');
+}
+
+export async function invokeRefreshManifest(url: string): Promise<Manifest> {
+  return requireInvoke()<Manifest>('refresh_manifest', { url });
+}
+
+export async function invokeDownloadVariant(boardId: string, variantName: string): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('download_manifest_variant', { boardId, variantName });
 }

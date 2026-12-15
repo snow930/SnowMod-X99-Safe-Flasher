@@ -4,6 +4,7 @@
 //! `AppState.session`. Commands never accept `detected_fid`, `me_locked` or hashes from
 //! the frontend anymore.
 
+use crate::manifest::{self, Manifest};
 use crate::session::{
     build_gates, AppState, ArtifactView, BackupProofView, FlashOutcomeView, GateError,
     HardwareProbeResult, Session, Snapshot,
@@ -38,7 +39,7 @@ pub struct RuntimeEnvStatus {
     pub mcupdate_backup_exists: bool,
 }
 
-fn data_root() -> PathBuf {
+pub(crate) fn data_root() -> PathBuf {
     if let Ok(base) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(base).join("SnowMod");
     }
@@ -110,7 +111,11 @@ fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, Strin
 
     let stdout = out_reader.join().unwrap_or_default();
     let stderr = err_reader.join().unwrap_or_default();
-    Ok(Output { status, stdout, stderr })
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn run_hidden_powershell(script: &str) -> Result<String, String> {
@@ -121,7 +126,13 @@ fn run_hidden_powershell(script: &str) -> Result<String, String> {
         .join("v1.0")
         .join("powershell.exe");
     let mut cmd = new_command(&ps);
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
     let out = run_with_timeout(cmd, Duration::from_secs(120))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -176,7 +187,11 @@ fn scan_token(slice: &[u8]) -> Option<String> {
             token.clear();
         }
     }
-    if best.len() >= 5 { Some(best) } else { None }
+    if best.len() >= 5 {
+        Some(best)
+    } else {
+        None
+    }
 }
 
 /// Scans every `$FID` occurrence. Returns None when missing or contradictory.
@@ -207,7 +222,9 @@ pub fn extract_ami_fid(bytes: &[u8]) -> Option<(String, String)> {
 
 fn inspect_artifact(path: &str) -> Result<ArtifactView, GateError> {
     let p = Path::new(path);
-    let bytes = fs::read(p).map_err(|e| GateError::with_detail("artifact_unreadable", "无法读取固件文件", e.to_string()))?;
+    let bytes = fs::read(p).map_err(|e| {
+        GateError::with_detail("artifact_unreadable", "无法读取固件文件", e.to_string())
+    })?;
     let sha256 = compute_bytes_sha256(&bytes);
     let (detected_fid, fid_offset_hex) = match extract_ami_fid(&bytes) {
         Some((fid, off)) => (Some(fid), Some(off)),
@@ -233,7 +250,11 @@ pub fn check_runtime_env() -> Result<RuntimeEnvStatus, String> {
     let root = resolve_app_root();
     let fpt_path = root.join("bin").join("FPTW64.exe");
     let fpt_found = fpt_path.exists();
-    let fpt_sha = if fpt_found { compute_file_sha256(&fpt_path).ok() } else { None };
+    let fpt_sha = if fpt_found {
+        compute_file_sha256(&fpt_path).ok()
+    } else {
+        None
+    };
     let dll_path = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll");
     let dll_bak = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak");
     Ok(RuntimeEnvStatus {
@@ -283,17 +304,48 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
 "#;
 
     let json_text = run_hidden_powershell(ps_script).unwrap_or_else(|_| "{}".to_string());
-    let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap_or_else(|_| serde_json::json!({}));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&json_text).unwrap_or_else(|_| serde_json::json!({}));
 
-    let vendor = parsed["vendor"].as_str().filter(|s| !s.is_empty()).unwrap_or("UNKNOWN").to_string();
-    let board_model = parsed["boardModel"].as_str().filter(|s| !s.is_empty()).unwrap_or("X99 Motherboard").to_string();
-    let bios_version = parsed["biosVersion"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown").to_string();
-    let bios_date = parsed["biosDate"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown").to_string();
-    let cpu_model = parsed["cpuModel"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown Xeon").to_string();
+    let vendor = parsed["vendor"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UNKNOWN")
+        .to_string();
+    let board_model = parsed["boardModel"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("X99 Motherboard")
+        .to_string();
+    let bios_version = parsed["biosVersion"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
+        .to_string();
+    let bios_date = parsed["biosDate"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
+        .to_string();
+    let cpu_model = parsed["cpuModel"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Xeon")
+        .to_string();
     let socket_count = parsed["socketCount"].as_u64().unwrap_or(1) as usize;
-    let topology = if socket_count >= 2 { "DUAL_SOCKET".to_string() } else { "SINGLE_SOCKET".to_string() };
-    let memory_summary = parsed["memorySummary"].as_str().unwrap_or("Unknown").to_string();
-    let windows_version = parsed["windowsVersion"].as_str().unwrap_or("Windows").to_string();
+    let topology = if socket_count >= 2 {
+        "DUAL_SOCKET".to_string()
+    } else {
+        "SINGLE_SOCKET".to_string()
+    };
+    let memory_summary = parsed["memorySummary"]
+        .as_str()
+        .unwrap_or("Unknown")
+        .to_string();
+    let windows_version = parsed["windowsVersion"]
+        .as_str()
+        .unwrap_or("Windows")
+        .to_string();
 
     let fpt_path = resolve_fptw64_path();
     let mut raw_fpt_output = String::new();
@@ -309,10 +361,20 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
         cmd.arg("-I");
         match run_with_timeout(cmd, FPT_TIMEOUT) {
             Ok(out) => {
-                raw_fpt_output = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
+                raw_fpt_output = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+                .trim()
+                .to_string();
                 for line in raw_fpt_output.lines() {
                     let lower = line.to_lowercase();
-                    if lower.contains("flash device") || lower.contains("w25q") || lower.contains("mx25") || lower.contains("gd25") {
+                    if lower.contains("flash device")
+                        || lower.contains("w25q")
+                        || lower.contains("mx25")
+                        || lower.contains("gd25")
+                    {
                         spi_chip = line.trim().to_string();
                     }
                     if lower.contains("me version") || lower.contains("fw version") {
@@ -350,8 +412,21 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
 
     let mcupdate_dll_active = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
     let probe = HardwareProbeResult {
-        vendor, board_model, bios_version, bios_date, cpu_model, socket_count, topology, memory_summary,
-        windows_version, spi_chip, me_version, me_status, fid, fid_offset_hex, mcupdate_dll_active,
+        vendor,
+        board_model,
+        bios_version,
+        bios_date,
+        cpu_model,
+        socket_count,
+        topology,
+        memory_summary,
+        windows_version,
+        spi_chip,
+        me_version,
+        me_status,
+        fid,
+        fid_offset_hex,
+        mcupdate_dll_active,
         raw_fpt_output,
         probed_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
@@ -362,7 +437,10 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
     s.backup = None;
     s.armed = false;
     s.flash = None;
-    s.push_event("SUCCESS", "只读硬件体检完成（新的事实已重置旧固件/备份凭证）");
+    s.push_event(
+        "SUCCESS",
+        "只读硬件体检完成（新的事实已重置旧固件/备份凭证）",
+    );
     Ok(s.snapshot())
 }
 
@@ -379,7 +457,14 @@ pub fn bind_artifact(state: State<'_, AppState>, path: String) -> Result<Snapsho
     s.backup = None;
     s.armed = false;
     s.flash = None;
-    s.push_event("INFO", format!("已绑定固件 {}（SHA-256 {}）", view.file_name, &view.sha256[..view.sha256.len().min(16)]));
+    s.push_event(
+        "INFO",
+        format!(
+            "已绑定固件 {}（SHA-256 {}）",
+            view.file_name,
+            &view.sha256[..view.sha256.len().min(16)]
+        ),
+    );
     Ok(s.snapshot())
 }
 
@@ -387,7 +472,10 @@ pub fn bind_artifact(state: State<'_, AppState>, path: String) -> Result<Snapsho
 pub fn set_flash_mode(state: State<'_, AppState>, mode: String) -> Result<Snapshot, GateError> {
     let normalized = mode.to_ascii_uppercase();
     if normalized != "BIOS_ONLY" && normalized != "FULL" {
-        return Err(GateError::new("invalid_flash_mode", "刷写模式只能是 BIOS_ONLY 或 FULL"));
+        return Err(GateError::new(
+            "invalid_flash_mode",
+            "刷写模式只能是 BIOS_ONLY 或 FULL",
+        ));
     }
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.flash_mode = normalized;
@@ -396,7 +484,10 @@ pub fn set_flash_mode(state: State<'_, AppState>, mode: String) -> Result<Snapsh
 }
 
 #[tauri::command]
-pub async fn backup_original_bios(state: State<'_, AppState>, generate_restore_bat: bool) -> Result<Snapshot, GateError> {
+pub async fn backup_original_bios(
+    state: State<'_, AppState>,
+    generate_restore_bat: bool,
+) -> Result<Snapshot, GateError> {
     let (fid, fid_prefix) = {
         let s = state.session.lock().unwrap_or_else(|e| e.into_inner());
         let fid = s
@@ -404,43 +495,76 @@ pub async fn backup_original_bios(state: State<'_, AppState>, generate_restore_b
             .as_ref()
             .and_then(|p| p.fid.clone())
             .filter(|f| !f.is_empty())
-            .ok_or_else(|| GateError::new("fid_unavailable", "尚未从 SPI 读到主板 $FID，请先完成只读硬件体检"))?;
-        let safe: String = fid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-        (fid, if safe.is_empty() { "X99".to_string() } else { safe })
+            .ok_or_else(|| {
+                GateError::new(
+                    "fid_unavailable",
+                    "尚未从 SPI 读到主板 $FID，请先完成只读硬件体检",
+                )
+            })?;
+        let safe: String = fid
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        (
+            fid,
+            if safe.is_empty() {
+                "X99".to_string()
+            } else {
+                safe
+            },
+        )
     };
 
     let fpt_path = resolve_fptw64_path();
     if !fpt_path.exists() {
-        return Err(GateError::with_detail("fpt_missing", "未找到刷写器 FPTW64.exe", fpt_path.display().to_string()));
+        return Err(GateError::with_detail(
+            "fpt_missing",
+            "未找到刷写器 FPTW64.exe",
+            fpt_path.display().to_string(),
+        ));
     }
     let bak_dir = data_root().join("bak");
-    fs::create_dir_all(&bak_dir).map_err(|e| GateError::with_detail("backup_io", "无法创建 bak/ 目录", e.to_string()))?;
+    fs::create_dir_all(&bak_dir)
+        .map_err(|e| GateError::with_detail("backup_io", "无法创建 bak/ 目录", e.to_string()))?;
     let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
     let dump_a = bak_dir.join(format!("{}_orig_{}.bin", fid_prefix, stamp));
     let dump_b = bak_dir.join(format!("{}_orig_{}_verify.bin", fid_prefix, stamp));
 
     let mut ca = new_command(&fpt_path);
     ca.arg("-D").arg(&dump_a).arg("-BIOS");
-    let out_a = run_with_timeout(ca, FPT_TIMEOUT).map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
+    let out_a = run_with_timeout(ca, FPT_TIMEOUT)
+        .map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
     if !out_a.status.success() || !dump_a.exists() {
-        return Err(GateError::new("backup_failed", "FPTW64 读取原厂备份失败（请确认以管理员权限运行）"));
+        return Err(GateError::new(
+            "backup_failed",
+            "FPTW64 读取原厂备份失败（请确认以管理员权限运行）",
+        ));
     }
     let mut cb = new_command(&fpt_path);
     cb.arg("-D").arg(&dump_b).arg("-BIOS");
-    let out_b = run_with_timeout(cb, FPT_TIMEOUT).map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
+    let out_b = run_with_timeout(cb, FPT_TIMEOUT)
+        .map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
     if !out_b.status.success() || !dump_b.exists() {
-        return Err(GateError::new("backup_failed", "第 2 次回读校验未能生成镜像文件，请重试"));
+        return Err(GateError::new(
+            "backup_failed",
+            "第 2 次回读校验未能生成镜像文件，请重试",
+        ));
     }
 
-    let bytes_a = fs::read(&dump_a).map_err(|e| GateError::with_detail("backup_io", "读取 Dump A 失败", e.to_string()))?;
-    let bytes_b = fs::read(&dump_b).map_err(|e| GateError::with_detail("backup_io", "读取 Dump B 失败", e.to_string()))?;
+    let bytes_a = fs::read(&dump_a)
+        .map_err(|e| GateError::with_detail("backup_io", "读取 Dump A 失败", e.to_string()))?;
+    let bytes_b = fs::read(&dump_b)
+        .map_err(|e| GateError::with_detail("backup_io", "读取 Dump B 失败", e.to_string()))?;
     let hash_a = compute_bytes_sha256(&bytes_a);
     let hash_b = compute_bytes_sha256(&bytes_b);
     let hashes_match = hash_a == hash_b;
     let blank_check_passed = !is_blank_rom(&bytes_a) && bytes_a.len() >= 1_048_576;
     let _ = fs::remove_file(&dump_b);
     if !hashes_match || !blank_check_passed {
-        return Err(GateError::new("backup_verify_failed", "双向校验未通过：两次回读不一致或为全 00/FF 坏读取"));
+        return Err(GateError::new(
+            "backup_verify_failed",
+            "双向校验未通过：两次回读不一致或为全 00/FF 坏读取",
+        ));
     }
 
     let mut restore_bat_path: Option<String> = None;
@@ -456,7 +580,10 @@ pub async fn backup_original_bios(state: State<'_, AppState>, generate_restore_b
     }
 
     let proof = serde_json::json!({ "schema": 1, "fid": fid, "sha256": hash_a, "sizeBytes": bytes_a.len(), "path": dump_a.display().to_string(), "timestamp": stamp });
-    let _ = fs::write(bak_dir.join(format!("{}_orig_proof.json", fid_prefix)), proof.to_string());
+    let _ = fs::write(
+        bak_dir.join(format!("{}_orig_proof.json", fid_prefix)),
+        proof.to_string(),
+    );
 
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.backup = Some(BackupProofView {
@@ -473,18 +600,36 @@ pub async fn backup_original_bios(state: State<'_, AppState>, generate_restore_b
 }
 
 #[tauri::command]
-pub fn arm_flash(state: State<'_, AppState>, typed_fid: String, power_confirmed: bool) -> Result<Snapshot, GateError> {
+pub fn arm_flash(
+    state: State<'_, AppState>,
+    typed_fid: String,
+    power_confirmed: bool,
+) -> Result<Snapshot, GateError> {
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let gates = build_gates(&s);
     if let Some(bad) = gates.iter().find(|g| !g.ok) {
-        return Err(GateError::with_detail("gate_blocked", format!("护栏未通过：{}", bad.label), bad.detail.clone()));
+        return Err(GateError::with_detail(
+            "gate_blocked",
+            format!("护栏未通过：{}", bad.label),
+            bad.detail.clone(),
+        ));
     }
-    let probe_fid = s.probe.as_ref().and_then(|p| p.fid.clone()).unwrap_or_default();
+    let probe_fid = s
+        .probe
+        .as_ref()
+        .and_then(|p| p.fid.clone())
+        .unwrap_or_default();
     if !typed_fid.trim().eq_ignore_ascii_case(&probe_fid) {
-        return Err(GateError::new("fid_typed_mismatch", "输入的 $FID 与主板 $FID 不一致"));
+        return Err(GateError::new(
+            "fid_typed_mismatch",
+            "输入的 $FID 与主板 $FID 不一致",
+        ));
     }
     if !power_confirmed {
-        return Err(GateError::new("power_not_confirmed", "请确认供电稳定并已退出监控软件"));
+        return Err(GateError::new(
+            "power_not_confirmed",
+            "请确认供电稳定并已退出监控软件",
+        ));
     }
     s.armed = true;
     s.push_event("INFO", "用户已输入 $FID 确认，刷写已解锁（armed）");
@@ -495,30 +640,57 @@ pub fn arm_flash(state: State<'_, AppState>, typed_fid: String, power_confirmed:
 pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapshot, GateError> {
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     if !s.armed {
-        return Err(GateError::new("not_armed", "刷写尚未解锁：请先通过全部护栏并输入 $FID 确认"));
+        return Err(GateError::new(
+            "not_armed",
+            "刷写尚未解锁：请先通过全部护栏并输入 $FID 确认",
+        ));
     }
     let gates = build_gates(&s);
     if let Some(bad) = gates.iter().find(|g| !g.ok) {
         s.armed = false;
-        return Err(GateError::with_detail("gate_blocked", format!("护栏未通过：{}", bad.label), bad.detail.clone()));
+        return Err(GateError::with_detail(
+            "gate_blocked",
+            format!("护栏未通过：{}", bad.label),
+            bad.detail.clone(),
+        ));
     }
-    let artifact = s.artifact.clone().ok_or_else(|| GateError::new("no_artifact", "未选择固件"))?;
-    let backup = s.backup.clone().ok_or_else(|| GateError::new("no_backup", "未完成原厂备份"))?;
+    let artifact = s
+        .artifact
+        .clone()
+        .ok_or_else(|| GateError::new("no_artifact", "未选择固件"))?;
+    let backup = s
+        .backup
+        .clone()
+        .ok_or_else(|| GateError::new("no_backup", "未完成原厂备份"))?;
     let fpt_path = resolve_fptw64_path();
     if !fpt_path.exists() {
-        return Err(GateError::with_detail("fpt_missing", "未找到刷写器 FPTW64.exe", fpt_path.display().to_string()));
+        return Err(GateError::with_detail(
+            "fpt_missing",
+            "未找到刷写器 FPTW64.exe",
+            fpt_path.display().to_string(),
+        ));
     }
 
     // Re-hash immediately before execution: detects TOCTOU / file changed after binding.
-    let fw_bytes = fs::read(&artifact.path).map_err(|e| GateError::with_detail("artifact_unreadable", "无法读取待刷固件", e.to_string()))?;
+    let fw_bytes = fs::read(&artifact.path).map_err(|e| {
+        GateError::with_detail("artifact_unreadable", "无法读取待刷固件", e.to_string())
+    })?;
     if compute_bytes_sha256(&fw_bytes) != artifact.sha256 {
         s.armed = false;
-        return Err(GateError::new("artifact_changed", "固件文件在绑定后已变更，SHA-256 不一致，已拒绝刷写"));
+        return Err(GateError::new(
+            "artifact_changed",
+            "固件文件在绑定后已变更，SHA-256 不一致，已拒绝刷写",
+        ));
     }
-    let bak_bytes = fs::read(&backup.path).map_err(|e| GateError::with_detail("backup_unreadable", "无法读取原厂备份", e.to_string()))?;
+    let bak_bytes = fs::read(&backup.path).map_err(|e| {
+        GateError::with_detail("backup_unreadable", "无法读取原厂备份", e.to_string())
+    })?;
     if compute_bytes_sha256(&bak_bytes) != backup.sha256 {
         s.armed = false;
-        return Err(GateError::new("backup_changed", "原厂备份文件已被改动，SHA-256 不一致，已拒绝刷写"));
+        return Err(GateError::new(
+            "backup_changed",
+            "原厂备份文件已被改动，SHA-256 不一致，已拒绝刷写",
+        ));
     }
 
     let mut cmd = new_command(&fpt_path);
@@ -530,7 +702,13 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
     }
     let out = match run_with_timeout(cmd, FPT_TIMEOUT) {
         Ok(o) => o,
-        Err(e) => return Err(GateError::with_detail("flash_exec_failed", "启动或等待 FPTW64 失败", e)),
+        Err(e) => {
+            return Err(GateError::with_detail(
+                "flash_exec_failed",
+                "启动或等待 FPTW64 失败",
+                e,
+            ))
+        }
     };
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -539,7 +717,10 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
     if success {
         let verify_dir = data_root().join("verify");
         let _ = fs::create_dir_all(&verify_dir);
-        let vpath = verify_dir.join(format!("verify_{}.bin", Local::now().format("%Y%m%d_%H%M%S")));
+        let vpath = verify_dir.join(format!(
+            "verify_{}.bin",
+            Local::now().format("%Y%m%d_%H%M%S")
+        ));
         let mut vc = new_command(&fpt_path);
         vc.arg("-D").arg(&vpath);
         if s.flash_mode != "FULL" {
@@ -563,7 +744,14 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
         timestamp: Local::now().format("%H:%M:%S").to_string(),
     });
     s.armed = false;
-    s.push_event(if success && verified { "SUCCESS" } else { "BLOCK" }, "刷写流程结束：检查回读校验结果");
+    s.push_event(
+        if success && verified {
+            "SUCCESS"
+        } else {
+            "BLOCK"
+        },
+        "刷写流程结束：检查回读校验结果",
+    );
     Ok(s.snapshot())
 }
 
@@ -574,7 +762,10 @@ pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
     } else {
         r#"ren "C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak" "mcupdate_GenuineIntel.dll""#
     };
-    let ps = format!("Start-Process cmd.exe -ArgumentList '/c {}' -Verb RunAs -Wait", inner_cmd.replace('\'', "''"));
+    let ps = format!(
+        "Start-Process cmd.exe -ArgumentList '/c {}' -Verb RunAs -Wait",
+        inner_cmd.replace('\'', "''")
+    );
     run_hidden_powershell(&ps)?;
     let active_now = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
     if disable && !active_now {
@@ -584,4 +775,162 @@ pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
     } else {
         Err("操作未生效：请确认已在 UAC 弹窗中允许管理员权限，或目标文件已被修改".to_string())
     }
+}
+fn curl_path() -> PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    PathBuf::from(root).join("System32").join("curl.exe")
+}
+
+#[tauri::command]
+pub fn get_manifest() -> Manifest {
+    manifest::load()
+}
+
+/// Fetch and validate a manifest from an allow-listed github.com URL, then atomically replace the cache.
+#[tauri::command]
+pub async fn refresh_manifest(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Manifest, GateError> {
+    let allowed = url.starts_with("https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/")
+        || url.starts_with("https://github.com/snow930/SnowMod-X99BIOS/");
+    if !allowed {
+        return Err(GateError::new(
+            "manifest_url_rejected",
+            "只允许从 snow930/SnowMod-X99BIOS 的 GitHub 地址拉取清单",
+        ));
+    }
+    let tmp = data_root().join("manifest.download.json");
+    if let Some(p) = tmp.parent() {
+        fs::create_dir_all(p).map_err(|e| {
+            GateError::with_detail("manifest_io", "创建缓存目录失败", e.to_string())
+        })?;
+    }
+    let mut cmd = new_command(&curl_path());
+    cmd.args(["-fsSL", "--max-time", "120", "-o"])
+        .arg(&tmp)
+        .arg(&url);
+    let out = run_with_timeout(cmd, Duration::from_secs(150))
+        .map_err(|e| GateError::with_detail("manifest_download_failed", "下载 manifest 失败", e))?;
+    if !out.status.success() {
+        return Err(GateError::with_detail(
+            "manifest_download_failed",
+            "下载 manifest 失败",
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ));
+    }
+    let text = fs::read_to_string(&tmp)
+        .map_err(|e| GateError::with_detail("manifest_io", "读取 manifest 失败", e.to_string()))?;
+    let m = manifest::save(&text)
+        .map_err(|e| GateError::with_detail("manifest_invalid", "manifest 校验失败", e))?;
+    let _ = fs::remove_file(&tmp);
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.push_event(
+        "SUCCESS",
+        format!("在线清单已刷新：{} 个板型", m.board_count),
+    );
+    Ok(m)
+}
+
+/// Download a manifest variant into the content-addressed cache, verify sha256, bind as artifact.
+#[tauri::command]
+pub async fn download_manifest_variant(
+    state: State<'_, AppState>,
+    board_id: String,
+    variant_name: String,
+) -> Result<Snapshot, GateError> {
+    let m = manifest::load();
+    let board = m
+        .boards
+        .iter()
+        .find(|b| b.id == board_id)
+        .cloned()
+        .ok_or_else(|| GateError::new("manifest_board_missing", "清单中找不到该板型"))?;
+    let variant = board
+        .variants
+        .iter()
+        .find(|v| v.name == variant_name)
+        .cloned()
+        .ok_or_else(|| GateError::new("manifest_variant_missing", "清单中找不到该固件"))?;
+    if !variant
+        .url
+        .starts_with("https://github.com/snow930/SnowMod-X99BIOS/releases/download/")
+    {
+        return Err(GateError::new(
+            "manifest_url_rejected",
+            "固件下载地址不在 GitHub Release 白名单内",
+        ));
+    }
+    if variant.sha256.len() != 64 || !variant.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GateError::new(
+            "manifest_sha_invalid",
+            "manifest 的 sha256 格式不合法",
+        ));
+    }
+
+    let cache_dir = data_root()
+        .join("cache")
+        .join("sha256")
+        .join(&variant.sha256);
+    fs::create_dir_all(&cache_dir)
+        .map_err(|e| GateError::with_detail("cache_io", "创建缓存目录失败", e.to_string()))?;
+    let dest = cache_dir.join(&variant.name);
+    let mut usable = false;
+    if dest.exists() {
+        if let Ok(bytes) = fs::read(&dest) {
+            usable = compute_bytes_sha256(&bytes).eq_ignore_ascii_case(&variant.sha256)
+                && bytes.len() as u64 == variant.size;
+        }
+    }
+    if !usable {
+        let part = cache_dir.join(format!("{}.part", variant.name));
+        let mut cmd = new_command(&curl_path());
+        cmd.args(["-fsSL", "--max-time", "600", "-o"])
+            .arg(&part)
+            .arg(&variant.url);
+        let out = run_with_timeout(cmd, Duration::from_secs(660))
+            .map_err(|e| GateError::with_detail("variant_download_failed", "下载固件失败", e))?;
+        if !out.status.success() {
+            let _ = fs::remove_file(&part);
+            return Err(GateError::with_detail(
+                "variant_download_failed",
+                "下载固件失败",
+                String::from_utf8_lossy(&out.stderr).to_string(),
+            ));
+        }
+        let bytes = fs::read(&part)
+            .map_err(|e| GateError::with_detail("cache_io", "读取下载文件失败", e.to_string()))?;
+        if compute_bytes_sha256(&bytes) != variant.sha256 {
+            let _ = fs::remove_file(&part);
+            return Err(GateError::new(
+                "variant_sha_mismatch",
+                "下载的固件 SHA-256 与 manifest 不一致，已丢弃",
+            ));
+        }
+        if bytes.len() as u64 != variant.size {
+            let _ = fs::remove_file(&part);
+            return Err(GateError::new(
+                "variant_size_mismatch",
+                "下载的固件大小与 manifest 不一致，已丢弃",
+            ));
+        }
+        fs::rename(&part, &dest)
+            .map_err(|e| GateError::with_detail("cache_io", "缓存重命名失败", e.to_string()))?;
+    }
+
+    let view = inspect_artifact(&dest.to_string_lossy())?;
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.artifact = Some(view.clone());
+    s.backup = None;
+    s.armed = false;
+    s.flash = None;
+    s.push_event(
+        "INFO",
+        format!(
+            "已从在线清单下载并校验 {}（sha256 {}）",
+            view.file_name,
+            &view.sha256[..16]
+        ),
+    );
+    Ok(s.snapshot())
 }

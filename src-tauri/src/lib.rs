@@ -1,4 +1,5 @@
 mod guardrails;
+mod manifest;
 mod session;
 
 use session::AppState;
@@ -19,6 +20,9 @@ pub fn run() {
             guardrails::arm_flash,
             guardrails::execute_guarded_flash,
             guardrails::toggle_win11_mcupdate,
+            guardrails::get_manifest,
+            guardrails::refresh_manifest,
+            guardrails::download_manifest_variant,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SnowMod X99 Safety Assistant");

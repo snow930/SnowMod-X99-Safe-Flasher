@@ -37,3 +37,15 @@
 - manifest.json 在线拉取（cloud/CI 生成 + content-addressed cache）。
 - 更细的 UI：旧组件迁移、a11y、进度事件 `flash://progress`、日志落盘。
 - CI 质量门 / attestation 的 `continue-on-error` 还没改。
+## v0.2.1（继续下一步：manifest 在线拉取 + CI 质量门）
+
+- `scripts/build-manifest.mjs`：从 X99 主仓库 `common/boards.json` + GitHub Releases API JSON 生成 `manifest.json`（66 板型，53 有固件 variant，13 暂无对应 release）。每条 variant 带 size + GitHub 的 sha256 digest + release download URL。
+- 仓库根 `manifest.json`（~94 KB）：构建时用 `include_str!("../../manifest.json")` 嵌入 Rust，作为离线基线。
+- 新增 `src-tauri/src/manifest.rs`：Manifest/ManifestBoard/ManifestVariant serde 类型；`embedded()` / `load()`（缓存优先） / `save()`（schema 校验 + 原子替换）；2 个单测。
+- 新命令：
+  - `get_manifest()` → 当前 manifest；
+  - `refresh_manifest(url)` → 只允许 github.com/snow930/SnowMod-X99BIOS 的 https 地址，curl 下载 → 校验 → manifest::save；
+  - `download_manifest_variant(board_id, variant_name)` → URL 白名单校验 → 下载到 `%LOCALAPPDATA%\SnowMod\cache\sha256\<sha>\<name>.part` → 边下边算 SHA-256 与 size 比对 → 原子改名 → inspect → 写入 Session.artifact。
+- App 增加「在线固件库」：manifest 板型筛选（按 probe.fid 自动过滤）、选板型 → 点 variant 下载并绑定；「刷新在线清单」按默认 URL 拉取。
+- CI 增加 quality gate：`npm run lint`、`npm run build`、`cargo fmt --check`、`cargo clippy -D warnings`、`cargo test`；attestation 去掉 `continue-on-error`。
+- 本地验证：`npm run lint` ✅、`npm run build` ✅、`cargo test` 6 passed ✅、`cargo clippy --all-targets -- -D warnings` ✅。

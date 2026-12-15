@@ -6,14 +6,17 @@ import {
   invokeBackupOriginalBios,
   invokeBindArtifact,
   invokeCheckRuntimeEnv,
+  invokeDownloadVariant,
   invokeExecuteGuardedFlash,
+  invokeGetManifest,
+  invokeRefreshManifest,
   invokeGetSnapshot,
   invokeProbeHardware,
   invokeResetSession,
   invokeSetFlashMode,
   isNativeTauriRuntime,
 } from './services/tauriBridge';
-import type { FlasherSnapshot, GateError, RuntimeEnvStatus } from './types/session';
+import type { FlasherSnapshot, GateError, Manifest, RuntimeEnvStatus } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 
 const STAGE_LABEL: Record<string, string> = {
@@ -27,6 +30,7 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 const STEP_NAMES = ['01 只读体检', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
+const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/manifest.json';
 
 function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
   if (!snap) return false;
@@ -60,6 +64,9 @@ export default function App() {
   const [fwPath, setFwPath] = useState('');
   const [typedFid, setTypedFid] = useState('');
   const [powerConfirmed, setPowerConfirmed] = useState(false);
+  const [manifest, setManifest] = useState<Manifest | null>(null);
+  const [manifestFilter, setManifestFilter] = useState('');
+  const [selectedBoardId, setSelectedBoardId] = useState('');
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
@@ -82,6 +89,7 @@ export default function App() {
       try {
         setSnap(await invokeGetSnapshot());
         setEnv(await invokeCheckRuntimeEnv());
+        setManifest(await invokeGetManifest());
       } catch (e) {
         setError(asGateError(e));
       }
@@ -90,6 +98,25 @@ export default function App() {
 
   const probe = snap?.probe ?? null;
   const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
+  const manifestPool = manifest
+    ? manifest.boards.filter((b) => !probe?.fid || (b.fid ?? '').toUpperCase() === probe.fid.toUpperCase())
+    : [];
+  const visibleBoards = manifestPool.filter(
+    (b) => !manifestFilter || b.name.toLowerCase().includes(manifestFilter.toLowerCase()) || (b.fid ?? '').toUpperCase().includes(manifestFilter.toUpperCase())
+  );
+  const selectedBoard = manifest?.boards.find((b) => b.id === selectedBoardId) ?? null;
+
+  const handleRefreshManifest = async () => {
+    setBusy('正在刷新在线清单…');
+    setError(null);
+    try {
+      setManifest(await invokeRefreshManifest(DEFAULT_MANIFEST_URL));
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
@@ -166,6 +193,34 @@ export default function App() {
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <h2 className="text-sm font-semibold">02 · 固件包（在线/本地同一模型）</h2>
+              <div className="mt-3 rounded-md border border-blue-200 bg-blue-50/40 p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">在线固件库</span>
+                  <span className="text-slate-500">{manifest ? 'manifest v' + manifest.schemaVersion + ' · ' + manifest.boardCount + ' 板型' : '未加载'}</span>
+                  <input value={manifestFilter} onChange={(e) => setManifestFilter(e.target.value)} placeholder="筛选板型 / $FID" className="rounded border border-slate-300 px-2 py-1" />
+                  <button type="button" disabled={!!busy} onClick={handleRefreshManifest} className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50">刷新在线清单</button>
+                </div>
+                {manifest && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <select value={selectedBoardId} onChange={(e) => setSelectedBoardId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
+                      <option value="">-- 选择匹配板型（{visibleBoards.length}）--</option>
+                      {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.fid ?? '无FID'}</option>)}
+                    </select>
+                    {selectedBoard && <span className="text-slate-500">{selectedBoard.status} · {selectedBoard.expectedMemory ?? ''} · {selectedBoard.pcbCheckNote}</span>}
+                  </div>
+                )}
+                {selectedBoard && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {selectedBoard.variants.map((v) => (
+                      <button key={v.name} type="button" disabled={!!busy}
+                        onClick={() => run('正在下载并校验 ' + v.name + '…', () => invokeDownloadVariant(selectedBoard.id, v.name))}
+                        className="rounded border border-blue-300 bg-white px-2 py-1 font-mono hover:bg-blue-50 disabled:opacity-50">
+                        {v.role} · {v.name} · {formatBytes(v.size)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <input type="file" accept=".bin,.rom,.cap,.fd" onChange={handlePickFile} className="text-xs" />
                 <input
