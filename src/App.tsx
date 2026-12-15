@@ -1,699 +1,270 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
 import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import {
-  ClipboardCheck,
-  Download,
-  Menu,
-  Moon,
-  Shield,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sun,
-  X,
-} from 'lucide-react';
-import { BetaReportExportView } from './components/BetaReportExportView';
-import { FlashConfirmModal } from './components/FlashConfirmModal';
-import { FlashWorkbench } from './components/FlashWorkbench';
-import { OperationalSwitchesView } from './components/OperationalSwitchesView';
-import { PostFlashChecklistView } from './components/PostFlashChecklistView';
-import { SecurityAndBuildView } from './components/SecurityAndBuildView';
-import { FIRMWARE_CATALOG, X99_HARDWARE_PROFILES } from './data/x99Profiles';
-import {
+  asGateError,
+  invokeArmFlash,
   invokeBackupOriginalBios,
+  invokeBindArtifact,
   invokeCheckRuntimeEnv,
+  invokeExecuteGuardedFlash,
+  invokeGetSnapshot,
   invokeProbeHardware,
-  invokeToggleWin11Mcupdate,
+  invokeResetSession,
+  invokeSetFlashMode,
   isNativeTauriRuntime,
 } from './services/tauriBridge';
-import {
-  ActiveTab,
-  AuditLogEntry,
-  BackupVerificationState,
-  FirmwarePackage,
-  OperationalSwitches,
-  PostFlashChecklist,
-} from './types/snowmod';
-import {
-  computeDeterministicHash,
-  inspectRomBinaryFile,
-  shortHash,
-} from './utils/cryptoAndBinary';
+import type { FlasherSnapshot, GateError, RuntimeEnvStatus } from './types/session';
+import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 
-const CHECKLIST_STORAGE_KEY = 'snowmod_x99_checklist_v1';
-const THEME_STORAGE_KEY = 'snowmod_x99_theme_v1';
-
-const DEFAULT_CHECKLIST: PostFlashChecklist = {
-  rebootedCleanly: false,
-  microcodeVerified: false,
-  observedMicrocode: '',
-  observedAllCoreClock: '',
-  rebarVerified: false,
-  rebarStatus: 'PENDING',
-  fpuStressPassed: false,
-  fpuDurationMin: 15,
-  cpuMaxTempC: null,
-  vrmMaxTempC: null,
-  cpuPackagePowerW: null,
-  sleepAndQuadChannelOk: false,
-  testerNotes: '',
+const STAGE_LABEL: Record<string, string> = {
+  new: '未开始 · 先做只读硬件体检',
+  probed: '已体检 · 选择匹配固件',
+  artifactBound: '固件已校验 · 下一步原厂备份',
+  backupVerified: '原厂备份已校验 · 下一步输入 $FID 解锁',
+  armed: '已解锁 · 确认后执行刷写',
+  complete: '刷写完成 · 请断电重启并核验',
+  failed: '刷写未通过 · 查看输出与回读结果',
 };
 
-const EMPTY_BACKUP: BackupVerificationState = {
-  status: 'MISSING',
-  filePath: '',
-  fileSizeBytes: 0,
-  dumpAHash: '',
-  dumpBHash: '',
-  hashesMatch: false,
-  blankCheckPassed: false,
-  timestamp: '',
-  source: null,
-};
+const STEP_NAMES = ['01 只读体检', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
 
-function nowTimeStr(): string {
-  return new Date().toTimeString().slice(0, 8);
+function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
+  if (!snap) return false;
+  if (index === 0) return Boolean(snap.probe);
+  if (index === 1) return Boolean(snap.artifact);
+  if (index === 2) return Boolean(snap.backup);
+  if (index === 3) return Boolean(snap.armed) || snap.stage === 'complete' || snap.stage === 'failed';
+  return snap.stage === 'complete' || snap.stage === 'failed';
 }
 
-const NAV_ITEMS: { id: ActiveTab; label: string; subtitle: string; icon: typeof ShieldCheck }[] = [
-  { id: 'workbench', label: '安全刷写台', subtitle: '体检 · $FID 锁 · 备份', icon: ShieldCheck },
-  { id: 'switches', label: '运维开关', subtitle: 'BIOS_ONLY · 鸡血微码', icon: SlidersHorizontal },
-  { id: 'verify', label: '刷后核验清单', subtitle: '微码 · ReBAR · FPU', icon: ClipboardCheck },
-  { id: 'security', label: 'Rust 构建与防误报', subtitle: 'Tauri · Actions · SHA256', icon: Shield },
-  { id: 'export', label: '导出众测日志', subtitle: 'GitHub · B 站反馈', icon: Download },
-];
+function GateRow({ gate }: { gate: FlasherSnapshot['gates'][number] }) {
+  return (
+    <li className="flex items-start justify-between gap-3 py-2 text-xs">
+      <span className="flex items-center gap-1.5 text-slate-700">
+        {gate.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <XCircle className="w-4 h-4 text-red-600" />}
+        {gate.label}
+        <span className="text-slate-400">· {gate.detail}</span>
+      </span>
+      <span className={gate.ok ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+        {gate.ok ? '通过' : '阻断'}
+      </span>
+    </li>
+  );
+}
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [snap, setSnap] = useState<FlasherSnapshot | null>(null);
+  const [env, setEnv] = useState<RuntimeEnvStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<GateError | null>(null);
+  const [fwPath, setFwPath] = useState('');
+  const [typedFid, setTypedFid] = useState('');
+  const [powerConfirmed, setPowerConfirmed] = useState(false);
 
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
+  const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
+    setBusy(label);
+    setError(null);
     try {
-      return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
-    } catch {
-      return false;
+      setSnap(await action());
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
     }
-  });
-
-  const [profileId, setProfileId] = useState<string>(X99_HARDWARE_PROFILES[0].id);
-  const [packages, setPackages] = useState<FirmwarePackage[]>(FIRMWARE_CATALOG);
-  const [selectedPackageId, setSelectedPackageId] = useState<string>(
-    X99_HARDWARE_PROFILES[0].defaultPackageId
-  );
-
-  const [isProbing, setIsProbing] = useState<boolean>(false);
-  const [probeCompleted, setProbeCompleted] = useState<boolean>(true);
-  const [backup, setBackup] = useState<BackupVerificationState>(EMPTY_BACKUP);
-
-  const [switches, setSwitches] = useState<OperationalSwitches>({
-    flashMode: 'BIOS_ONLY',
-    win11McupdateDisabled: false,
-    blockOnBatteryOrUpsLow: true,
-    autoGenerateRestoreBat: true,
-    verifyFptw64BinaryHash: true,
-  });
-
-  const [checklist, setChecklist] = useState<PostFlashChecklist>(() => {
-    try {
-      const saved = localStorage.getItem(CHECKLIST_STORAGE_KEY);
-      if (saved) return { ...DEFAULT_CHECKLIST, ...JSON.parse(saved) };
-    } catch {
-      // ignore storage errors
-    }
-    return DEFAULT_CHECKLIST;
-  });
-
-  const [flashModalOpen, setFlashModalOpen] = useState(false);
-  const [flashCompleted, setFlashCompleted] = useState(false);
-  const [lastFlashTime, setLastFlashTime] = useState<string | null>(null);
-
-  const [logs, setLogs] = useState<AuditLogEntry[]>(() => [
-    {
-      id: 'init-1',
-      timestamp: nowTimeStr(),
-      stage: 'PROBE',
-      level: 'SUCCESS',
-      message: '启动自动只读体检完成：检出 HUANANZHI X99-TF ($FID: X99TF001)',
-      detail: 'Winbond W25Q128FV (16 MB) · ME 9.1.37.1002 UNLOCKED · 自动高亮唯一匹配固件',
-    },
-    {
-      id: 'init-2',
-      timestamp: nowTimeStr(),
-      stage: 'BACKUP',
-      level: 'WARN',
-      message: '未检测到有效 bak/ 原厂备份，刷写通道已硬性锁定',
-      detail: '需先执行原厂只读备份并通过双次 SHA-256 一致性校验',
-    },
-  ]);
-
-  const profile =
-    X99_HARDWARE_PROFILES.find((p) => p.id === profileId) ?? X99_HARDWARE_PROFILES[0];
-  const selectedPackage = packages.find((p) => p.id === selectedPackageId) ?? null;
+  }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (!isNativeTauriRuntime()) {
+      setError({ code: 'not_tauri', message: '当前是浏览器预览，请用 Tauri 桌面程序运行本工具。' });
+      return;
     }
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
-    } catch {
-      // ignore
-    }
-  }, [darkMode]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(checklist));
-    } catch {
-      // ignore
-    }
-  }, [checklist]);
-
-  const appendLog = useCallback(
-    (
-      stage: AuditLogEntry['stage'],
-      level: AuditLogEntry['level'],
-      message: string,
-      detail?: string
-    ) => {
-      setLogs((prev) => [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          timestamp: nowTimeStr(),
-          stage,
-          level,
-          message,
-          detail,
-        },
-        ...prev,
-      ]);
-    },
-    []
-  );
-
-  // When running inside the compiled Windows Tauri v2 .exe, inspect real SMBIOS & bin/FPTW64.exe
-  useEffect(() => {
-    if (!isNativeTauriRuntime()) return;
-    let active = true;
     (async () => {
       try {
-        const env = await invokeCheckRuntimeEnv();
-        if (!active || !env) return;
-        appendLog(
-          'PROBE',
-          env.fptw64Found ? 'SUCCESS' : 'WARN',
-          env.fptw64Found
-            ? `已连接 Rust 原生后端，检出 bin/FPTW64.exe`
-            : `已连接 Rust 原生后端，但未在 ${env.fptw64Path} 找到 FPTW64.exe`,
-          env.fptw64Sha256 ? `FPTW64 SHA-256: ${env.fptw64Sha256}` : '请将 Intel FPTW64.exe 放入同级 bin/ 目录'
-        );
-        const probe = await invokeProbeHardware();
-        if (!active || !probe) return;
-        appendLog(
-          'PROBE',
-          'INFO',
-          `本机只读 SMBIOS 体检：${probe.vendor} ${probe.boardModel} (${probe.topology === 'DUAL_SOCKET' ? '双路' : '单路'})`,
-          `BIOS ${probe.biosVersion} · ${probe.cpuModel} · ${probe.windowsVersion}`
-        );
-      } catch (err) {
-        if (!active) return;
-        appendLog('PROBE', 'WARN', `Rust 原生环境检测异常：${String(err)}`);
+        setSnap(await invokeGetSnapshot());
+        setEnv(await invokeCheckRuntimeEnv());
+      } catch (e) {
+        setError(asGateError(e));
       }
     })();
-    return () => {
-      active = false;
-    };
-  }, [appendLog]);
+  }, []);
 
-  const handleSelectProfile = (nextId: string) => {
-    const nextProfile = X99_HARDWARE_PROFILES.find((p) => p.id === nextId);
-    if (!nextProfile) return;
+  const probe = snap?.probe ?? null;
+  const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
 
-    setProfileId(nextId);
-    setSelectedPackageId(nextProfile.defaultPackageId);
-    setBackup(EMPTY_BACKUP);
-    setFlashCompleted(false);
-    setLastFlashTime(null);
-    setIsProbing(true);
-    setProbeCompleted(false);
-
-    // Enforce ME lock constraint automatically when switching to FD_LOCKED board
-    setSwitches((prev) => ({
-      ...prev,
-      flashMode: nextProfile.meStatus === 'FD_LOCKED' ? 'BIOS_ONLY' : prev.flashMode,
-      win11McupdateDisabled: !nextProfile.mcupdateDllActive,
-    }));
-
-    window.setTimeout(() => {
-      setIsProbing(false);
-      setProbeCompleted(true);
-      const pkg = packages.find((p) => p.id === nextProfile.defaultPackageId);
-      const isMatch = pkg ? pkg.targetFid === nextProfile.fid : false;
-
-      appendLog(
-        'PROBE',
-        'SUCCESS',
-        `只读硬件体检完成：${nextProfile.vendor} ${nextProfile.boardModel} ($FID: ${nextProfile.fid})`,
-        `ME ${nextProfile.meVersion} (${nextProfile.meStatus}) · 拓扑 ${
-          nextProfile.topology === 'DUAL_SOCKET' ? '双路' : '单路'
-        }`
-      );
-      if (!isMatch && pkg) {
-        appendLog(
-          'FID_LOCK',
-          'BLOCK',
-          `$FID 指纹不匹配，已硬性熔断刷写通道`,
-          `主板 ${nextProfile.fid} ≠ 所选固件 ${pkg.targetFid}`
-        );
-      }
-      if (nextProfile.meStatus === 'FD_LOCKED') {
-        appendLog(
-          'SWITCH',
-          'WARN',
-          '检测到 Flash Descriptor / ME 锁定，已自动回落并锁定 BIOS_ONLY 模式'
-        );
-      }
-    }, 380);
+  const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const p = (f as File & { path?: string }).path;
+    if (p) setFwPath(p);
+    else setError({ code: 'path_unavailable', message: '此环境拿不到本地文件路径，请把 .bin 的完整路径填到下方输入框。' });
+    e.target.value = '';
   };
-
-  const handleRunProbe = () => {
-    setIsProbing(true);
-    setProbeCompleted(false);
-    window.setTimeout(() => {
-      setIsProbing(false);
-      setProbeCompleted(true);
-      appendLog(
-        'PROBE',
-        'SUCCESS',
-        `重新执行只读体检通过：$FID ${profile.fid} (${profile.spiChip})`,
-        `BIOS ${profile.biosVersion} · ME ${profile.meVersion}`
-      );
-    }, 450);
-  };
-
-  const handleSelectPackage = (pkgId: string) => {
-    setSelectedPackageId(pkgId);
-    const pkg = packages.find((p) => p.id === pkgId);
-    if (!pkg) return;
-    if (pkg.targetFid !== profile.fid || pkg.topology !== profile.topology) {
-      appendLog(
-        'FID_LOCK',
-        'BLOCK',
-        `选中不匹配固件 ${pkg.filename}，已触发硬性禁刷`,
-        `主板 $FID=${profile.fid} / 目标 $FID=${pkg.targetFid}`
-      );
-    } else {
-      appendLog(
-        'FID_LOCK',
-        'SUCCESS',
-        `固件 $FID 匹配通过：${pkg.filename}`,
-        `SHA-256 ${shortHash(pkg.sha256)}`
-      );
-    }
-  };
-
-  const handleUploadCustomFirmware = (customPkg: FirmwarePackage) => {
-    setPackages((prev) => [customPkg, ...prev]);
-    setSelectedPackageId(customPkg.id);
-    const matched = customPkg.targetFid === profile.fid;
-    appendLog(
-      'FID_LOCK',
-      matched ? 'SUCCESS' : 'BLOCK',
-      matched
-        ? `本地导入固件 ${customPkg.filename} 检出匹配 $FID (${customPkg.targetFid})`
-        : `本地导入固件 ${customPkg.filename} 指纹不符 (${customPkg.targetFid})，已硬性禁刷`,
-      `SHA-256 ${customPkg.sha256}`
-    );
-  };
-
-  const handleRunAutoBackup = async () => {
-    setBackup({
-      ...EMPTY_BACKUP,
-      status: 'RUNNING',
-    });
-
-    if (isNativeTauriRuntime()) {
-      try {
-        const res = await invokeBackupOriginalBios(
-          profile.fid,
-          switches.autoGenerateRestoreBat
-        );
-        if (res) {
-          setBackup({
-            status: res.hashesMatch && res.blankCheckPassed ? 'VERIFIED' : 'FAILED',
-            filePath: res.filePath,
-            fileSizeBytes: res.fileSizeBytes,
-            dumpAHash: res.dumpAHash,
-            dumpBHash: res.dumpBHash,
-            hashesMatch: res.hashesMatch,
-            blankCheckPassed: res.blankCheckPassed,
-            timestamp: res.timestamp,
-            source: 'FPTW64_READ',
-          });
-          appendLog(
-            'BACKUP',
-            'SUCCESS',
-            `Rust 后端原厂备份与双向校验通过：${res.filePath}`,
-            `SHA-256 ${shortHash(res.dumpAHash)}`
-          );
-          return;
-        }
-      } catch (err) {
-        setBackup({ ...EMPTY_BACKUP, status: 'FAILED' });
-        appendLog('BACKUP', 'BLOCK', `Rust 后端原厂备份失败：${String(err)}`);
-        return;
-      }
-    }
-
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
-    const targetPath = `bak\\${profile.fid}_orig_${stamp}.bin`;
-
-    const realHash = await computeDeterministicHash(
-      `SNOWMOD_ORIG_DUMP|${profile.fid}|${profile.biosVersion}|${profile.spiChip}|${stamp}`
-    );
-
-    window.setTimeout(() => {
-      const ts = nowTimeStr();
-      setBackup({
-        status: 'VERIFIED',
-        filePath: targetPath,
-        fileSizeBytes: profile.spiSizeBytes,
-        dumpAHash: realHash,
-        dumpBHash: realHash,
-        hashesMatch: true,
-        blankCheckPassed: true,
-        timestamp: ts,
-        source: 'FPTW64_READ',
-      });
-      appendLog(
-        'BACKUP',
-        'SUCCESS',
-        `原厂 BIOS 备份与双向 SHA-256 校验通过：${targetPath}`,
-        `Dump A == Dump B == ${shortHash(realHash)} (16.00 MB 非空白有效镜像)`
-      );
-    }, 750);
-  };
-
-  const handleVerifyLocalBackupFile = async (file: File) => {
-    const inspected = await inspectRomBinaryFile(file);
-    const ts = nowTimeStr();
-    const valid = !inspected.isBlankOrCorrupt && inspected.sizeBytes > 0;
-    setBackup({
-      status: valid ? 'VERIFIED' : 'FAILED',
-      filePath: `bak\\${inspected.fileName}`,
-      fileSizeBytes: inspected.sizeBytes,
-      dumpAHash: inspected.sha256,
-      dumpBHash: inspected.sha256,
-      hashesMatch: valid,
-      blankCheckPassed: !inspected.isBlankOrCorrupt,
-      timestamp: ts,
-      source: 'LOCAL_FILE',
-    });
-    appendLog(
-      'BACKUP',
-      valid ? 'SUCCESS' : 'BLOCK',
-      valid
-        ? `本地原厂备份校验通过：bak\\${inspected.fileName}`
-        : `本地原厂备份校验失败：检测到空白(0x00/0xFF)或空文件`,
-      `SHA-256 ${shortHash(inspected.sha256)}`
-    );
-  };
-
-  const handleUpdateSwitches = (patch: Partial<OperationalSwitches>, logMessage: string) => {
-    setSwitches((prev) => ({ ...prev, ...patch }));
-    appendLog('SWITCH', 'INFO', logMessage);
-
-    if (
-      typeof patch.win11McupdateDisabled === 'boolean' &&
-      isNativeTauriRuntime()
-    ) {
-      invokeToggleWin11Mcupdate(patch.win11McupdateDisabled)
-        .then((msg) => {
-          if (msg) appendLog('SWITCH', 'SUCCESS', msg);
-        })
-        .catch((err) => {
-          appendLog('SWITCH', 'BLOCK', `Win11 微码开关执行失败：${String(err)}`);
-        });
-    }
-  };
-
-  const handleFlashComplete = useCallback(() => {
-    const ts = nowTimeStr();
-    setFlashCompleted(true);
-    setLastFlashTime(ts);
-    appendLog(
-      'FLASH',
-      'SUCCESS',
-      `FPTW64 安全刷写与回读校验成功 (${switches.flashMode})`,
-      `主板 ${profile.fid} ← 固件 ${selectedPackage?.filename ?? ''}`
-    );
-  }, [appendLog, profile.fid, selectedPackage?.filename, switches.flashMode]);
-
-  const handleCloseFlashModal = () => {
-    const wasDone = flashCompleted;
-    setFlashModalOpen(false);
-    if (wasDone) {
-      setActiveTab('verify');
-    }
-  };
-
-  const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar (260px fixed) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 z-30">
-        <div className="h-14 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
-          <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-            SnowMod X99 安全助手
-          </span>
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b border-slate-200 bg-white px-6 py-4">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+          <h1 className="text-lg font-bold">SnowMod X99 安全助手</h1>
+          <span className="text-xs text-slate-500">Rust Session 驱动 · 前端只读 Snapshot</span>
         </div>
+      </header>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="主工作区导航">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-start gap-3 px-3 py-2.5 rounded-md text-left transition-colors ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/50'
-                }`}
+      <main className="mx-auto max-w-5xl space-y-4 p-6">
+        <section className="rounded-lg border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap gap-2">
+            {STEP_NAMES.map((name, i) => (
+              <div
+                key={name}
+                className={'rounded-md px-3 py-1.5 text-xs font-medium ' + (stepReached(snap, i) ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500')}
               >
-                <Icon
-                  className={`w-4 h-4 mt-0.5 shrink-0 ${
-                    active ? 'text-blue-700 dark:text-blue-400' : 'text-slate-400'
-                  }`}
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium leading-tight truncate">{item.label}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {item.subtitle}
-                  </div>
+                {stepReached(snap, i) ? '✓ ' : '○ '}{name}
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-sm font-semibold text-blue-800">
+            {busy ? busy : (snap ? STAGE_LABEL[snap.stage] ?? snap.stage : '正在读取会话…')}
+            {snap && !busy ? ' · 下一步：' + snap.nextAction : ''}
+          </p>
+        </section>
+
+        {error && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div><div className="font-semibold">{error.code}</div>{error.message}{error.detail ? ' · ' + error.detail : ''}</div>
+          </div>
+        )}
+
+        {!snap && !error && <p className="text-sm text-slate-500">正在连接 Rust 后端…</p>}
+
+        {snap && (
+          <>
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">01 · 只读硬件体检</h2>
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={() => run('正在只读硬件体检…', invokeProbeHardware)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> 重新体检
+                </button>
+              </div>
+              {probe ? (
+                <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-xs md:grid-cols-4">
+                  <div><div className="text-slate-500">主板</div><div className="font-semibold">{probe.vendor} {probe.boardModel}</div></div>
+                  <div><div className="text-slate-500">$FID</div><div className="font-mono font-semibold text-blue-700">{probe.fid ?? '未读到'}</div></div>
+                  <div><div className="text-slate-500">ME / FD</div><div className="font-mono">{probe.meVersion} · {probe.meStatus}</div></div>
+                  <div><div className="text-slate-500">BIOS / CPU</div><div>{probe.biosVersion} · {probe.cpuModel}</div></div>
+                  <div><div className="text-slate-500">SPI</div><div>{probe.spiChip}</div></div>
+                  <div><div className="text-slate-500">拓扑</div><div>{probe.topology} · {probe.socketCount} socket</div></div>
+                  <div><div className="text-slate-500">内存</div><div>{probe.memorySummary}</div></div>
+                  <div><div className="text-slate-500">体检时间</div><div>{probe.probedAt}</div></div>
                 </div>
-              </button>
-            );
-          })}
-        </nav>
+              ) : <p className="mt-2 text-xs text-slate-500">尚未体检。点击右上角按钮开始（只读）。</p>}
+            </section>
 
-        {/* Compact Board Fingerprint & Theme Footer */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <div className="text-xs space-y-1">
-            <div className="text-slate-500 dark:text-slate-400">当前锁定主板指纹</div>
-            <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-              $FID: {profile.fid}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Tauri v2 + Rust · {switches.flashMode}
-            </div>
-          </div>
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="text-sm font-semibold">02 · 固件包（在线/本地同一模型）</h2>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input type="file" accept=".bin,.rom,.cap,.fd" onChange={handlePickFile} className="text-xs" />
+                <input
+                  value={fwPath}
+                  onChange={(e) => setFwPath(e.target.value)}
+                  placeholder="或粘贴 .bin / .rom 完整路径"
+                  className="min-w-72 flex-1 rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button" disabled={!!busy || !fwPath.trim()}
+                  onClick={() => run('正在校验固件并绑定…', () => invokeBindArtifact(fwPath.trim()))}
+                  className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >校验并绑定</button>
+              </div>
+              {snap.artifact && (
+                <div className="mt-3 rounded-md bg-slate-50 p-3 text-xs font-mono">
+                  <div>{snap.artifact.fileName} · {formatBytes(snap.artifact.sizeBytes)}</div>
+                  <div>SHA-256 {shortHash(snap.artifact.sha256)}</div>
+                  <div>$FID {snap.artifact.detectedFid ?? '未检出'} · {snap.artifact.fidOffsetHex ?? '—'}</div>
+                </div>
+              )}
+            </section>
 
-          <button
-            type="button"
-            onClick={() => setDarkMode((prev) => !prev)}
-            className="w-full inline-flex items-center justify-center gap-2 h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            {darkMode ? '切换至浅色实验室界面' : '切换至深色工程界面'}
-          </button>
-        </div>
-      </aside>
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">03 · 原厂备份（bak/，双向 SHA-256）</h2>
+                <button
+                  type="button" disabled={!!busy || !probe?.fid}
+                  onClick={() => run('正在原厂备份与双向校验…', () => invokeBackupOriginalBios(true))}
+                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >执行原厂备份并双向校验</button>
+              </div>
+              {snap.backup ? (
+                <div className="mt-3 text-xs font-mono">
+                  <div>{snap.backup.path}</div>
+                  <div>SHA-256 {snap.backup.sha256}</div>
+                  <div>{formatBytes(snap.backup.sizeBytes)} · {snap.backup.timestamp}</div>
+                  {snap.backup.restoreBatPath && <div>回滚脚本 {snap.backup.restoreBatPath}</div>}
+                </div>
+              ) : <p className="mt-2 text-xs text-slate-500">未执行。要求先完成只读体检并读到 $FID。</p>}
+            </section>
 
-      {/* Mobile Drawer Navigation */}
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/50"
-            onClick={() => setMobileNavOpen(false)}
-          />
-          <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 flex flex-col z-50">
-            <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-              <span className="text-sm font-bold text-slate-900 dark:text-white">
-                SnowMod X99 安全助手
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="text-sm font-semibold">04 · Rust 护栏 Gates（前端只读）</h2>
+              <ul className="mt-2 divide-y divide-slate-100">
+                {snap.gates.map((g) => <GateRow key={g.id} gate={g} />)}
+              </ul>
+              <div className="mt-3 flex items-center gap-2 text-xs">
+                <span>刷写模式</span>
+                <button type="button" disabled={!!busy} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('BIOS_ONLY'))}
+                  className={'rounded px-2 py-1 ' + (snap.flashMode === 'BIOS_ONLY' ? 'bg-blue-700 text-white' : 'bg-slate-100')}>BIOS_ONLY</button>
+                <button type="button" disabled={!!busy || snap.meLocked} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('FULL'))}
+                  className={'rounded px-2 py-1 ' + (snap.flashMode === 'FULL' ? 'bg-blue-700 text-white' : 'bg-slate-100') + (snap.meLocked ? ' opacity-40' : '')}>FULL{snap.meLocked ? '（ME 锁定时禁用）' : ''}</button>
+              </div>
+              {gatesOk && !snap.armed && !snap.flash && (
+                <div className="mt-3 space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs">
+                  <div>输入当前主板 $FID <span className="font-mono font-semibold">{probe?.fid}</span> 解锁：</div>
+                  <input value={typedFid} onChange={(e) => setTypedFid(e.target.value)} placeholder={probe?.fid ?? ''} className="w-60 rounded border border-slate-300 px-2 py-1 font-mono" />
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={powerConfirmed} onChange={(e) => setPowerConfirmed(e.target.checked)} />我已确认供电稳定并退出硬件监控软件</label>
+                  <button type="button" disabled={!!busy || !typedFid || !powerConfirmed}
+                    onClick={() => run('正在解锁刷写…', () => invokeArmFlash(typedFid, powerConfirmed))}
+                    className="rounded-md bg-blue-700 px-3 py-1.5 font-medium text-white disabled:opacity-50"><ShieldCheck className="inline h-3.5 w-3.5" /> 解锁刷写</button>
+                </div>
+              )}
+              {snap.canFlash && (
+                <button type="button" disabled={!!busy}
+                  onClick={() => run('正在写入 SPI Flash — 切勿断电…', invokeExecuteGuardedFlash)}
+                  className="mt-3 w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  执行安全刷写（{snap.flashMode}）
+                </button>
+              )}
+              {snap.flash && (
+                <div className={'mt-3 rounded-md p-3 text-xs ' + (snap.flash.success && snap.flash.verified ? 'bg-emerald-50 text-emerald-900' : 'bg-red-50 text-red-900')}>
+                  <div className="font-semibold">
+                    {snap.flash.success ? (snap.flash.verified ? '刷写成功 · 回读 SHA-256 一致' : '刷写命令成功但回读校验不一致 —— 不要重启前先查看输出') : '刷写失败'}
+                  </div>
+                  <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px]">{snap.flash.commandLine}{'\n'}{snap.flash.stdout}{'\n'}{snap.flash.stderr}</pre>
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="text-sm font-semibold">活动记录（Rust Session events）</h2>
+              <ul className="mt-2 space-y-1 text-xs">
+                {snap.events.slice().reverse().map((e, i) => (
+                  <li key={i}><span className="font-mono text-slate-400">{e.time}</span> <span className="font-semibold">{e.level}</span> · {e.message}</li>
+                ))}
+              </ul>
+            </section>
+
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>
+                {env ? ('FPTW64: ' + (env.fptw64Found ? env.fptw64Path : '未找到') + ' · 数据目录 ' + env.dataDir) : '未读取运行环境'}
               </span>
-              <button
-                type="button"
-                onClick={() => setMobileNavOpen(false)}
-                aria-label="关闭导航菜单"
-                className="p-1 text-slate-500"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <button type="button" disabled={!!busy} onClick={() => run('重置会话…', invokeResetSession)} className="text-blue-700 underline">重置会话</button>
             </div>
-            <nav className="flex-1 px-3 py-4 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium ${
-                      active
-                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300'
-                        : 'text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setDarkMode((prev) => !prev)}
-                className="w-full inline-flex items-center justify-center gap-2 h-9 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                {darkMode ? '浅色主题' : '深色主题'}
-              </button>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Clean Contextual Top Bar (Breadcrumb on left + 1 Primary Action on right) */}
-        <header className="sticky top-0 z-20 h-14 bg-white/95 dark:bg-[#111827]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              aria-label="打开导航菜单"
-              className="lg:hidden p-1.5 -ml-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap hidden sm:inline">
-                SnowMod X99 众测护栏
-              </span>
-              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
-              <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {currentNavMeta.label}
-              </h1>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('export')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            导出硬件信息 / 众测日志
-          </button>
-        </header>
-
-        {/* Main Viewport */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8">
-          {activeTab === 'workbench' && (
-            <FlashWorkbench
-              profiles={X99_HARDWARE_PROFILES}
-              profile={profile}
-              onSelectProfile={handleSelectProfile}
-              isProbing={isProbing}
-              probeCompleted={probeCompleted}
-              onRunProbe={handleRunProbe}
-              packages={packages}
-              selectedPackageId={selectedPackageId}
-              onSelectPackage={handleSelectPackage}
-              onUploadCustomFirmware={handleUploadCustomFirmware}
-              backup={backup}
-              onRunAutoBackup={handleRunAutoBackup}
-              onVerifyLocalBackupFile={handleVerifyLocalBackupFile}
-              switches={switches}
-              onNavigateTab={setActiveTab}
-              onRequestFlash={() => setFlashModalOpen(true)}
-              flashCompleted={flashCompleted}
-              lastFlashTime={lastFlashTime}
-            />
-          )}
-
-          {activeTab === 'switches' && (
-            <OperationalSwitchesView
-              profile={profile}
-              switches={switches}
-              onUpdateSwitches={handleUpdateSwitches}
-            />
-          )}
-
-          {activeTab === 'verify' && (
-            <PostFlashChecklistView
-              profile={profile}
-              checklist={checklist}
-              flashCompleted={flashCompleted}
-              onUpdateChecklist={(patch) =>
-                setChecklist((prev) => ({ ...prev, ...patch }))
-              }
-              onResetChecklist={() => setChecklist(DEFAULT_CHECKLIST)}
-              onNavigateTab={setActiveTab}
-            />
-          )}
-
-          {activeTab === 'security' && <SecurityAndBuildView />}
-
-          {activeTab === 'export' && (
-            <BetaReportExportView
-              profile={profile}
-              selectedPackage={selectedPackage}
-              backup={backup}
-              switches={switches}
-              checklist={checklist}
-              logs={logs}
-              flashCompleted={flashCompleted}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Safe Flash Modal */}
-      <FlashConfirmModal
-        open={flashModalOpen}
-        onClose={handleCloseFlashModal}
-        profile={profile}
-        selectedPackage={selectedPackage}
-        backup={backup}
-        switches={switches}
-        onFlashComplete={handleFlashComplete}
-      />
+          </>
+        )}
+      </main>
     </div>
   );
 }

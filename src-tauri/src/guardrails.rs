@@ -1,15 +1,29 @@
+//! Tauri command layer and OS-facing helpers.
+//!
+//! Security boundary: every fact a gate depends on is produced here and stored in
+//! `AppState.session`. Commands never accept `detected_fid`, `me_locked` or hashes from
+//! the frontend anymore.
+
+use crate::session::{
+    build_gates, AppState, ArtifactView, BackupProofView, FlashOutcomeView, GateError,
+    HardwareProbeResult, Session, Snapshot,
+};
 use chrono::Local;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+use tauri::State;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const FPT_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,75 +33,18 @@ pub struct RuntimeEnvStatus {
     pub fptw64_path: String,
     pub fptw64_sha256: Option<String>,
     pub bak_dir_exists: bool,
+    pub data_dir: String,
     pub mcupdate_dll_active: bool,
     pub mcupdate_backup_exists: bool,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HardwareProbeResult {
-    pub vendor: String,
-    pub board_model: String,
-    pub bios_version: String,
-    pub bios_date: String,
-    pub cpu_model: String,
-    pub socket_count: usize,
-    pub topology: String,
-    pub memory_summary: String,
-    pub windows_version: String,
-    pub spi_chip: String,
-    pub me_version: String,
-    pub me_status: String,
-    pub fid: Option<String>,
-    pub fid_offset_hex: Option<String>,
-    pub mcupdate_dll_active: bool,
-    pub raw_fpt_output: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RomInspectionResult {
-    pub file_name: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-    pub detected_fid: Option<String>,
-    pub fid_offset_hex: Option<String>,
-    pub is_blank_or_corrupt: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupResult {
-    pub file_path: String,
-    pub file_size_bytes: u64,
-    pub dump_a_hash: String,
-    pub dump_b_hash: String,
-    pub hashes_match: bool,
-    pub blank_check_passed: bool,
-    pub timestamp: String,
-    pub restore_bat_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlashRequest {
-    pub detected_fid: String,
-    pub firmware_path: String,
-    pub backup_path: String,
-    pub expected_backup_sha256: String,
-    pub flash_mode: String,
-    pub me_locked: bool,
-    pub verify_fptw64_hash: bool,
-    pub expected_fptw64_sha256: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlashResult {
-    pub success: bool,
-    pub command_line: String,
-    pub stdout: String,
-    pub stderr: String,
+fn data_root() -> PathBuf {
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(base).join("SnowMod");
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("SnowMod")
 }
 
 fn resolve_app_root() -> PathBuf {
@@ -105,6 +62,73 @@ fn resolve_fptw64_path() -> PathBuf {
     resolve_app_root().join("bin").join("FPTW64.exe")
 }
 
+fn new_command(exe: &Path) -> Command {
+    let mut c = Command::new(exe);
+    #[cfg(target_os = "windows")]
+    {
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
+/// Runs a child process with a hard timeout. `Command::output()` alone would wait forever.
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("启动子进程失败: {}", e))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("子进程执行超时，已强制终止".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("等待子进程失败: {}", e)),
+        }
+    };
+
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Ok(Output { status, stdout, stderr })
+}
+
+fn run_hidden_powershell(script: &str) -> Result<String, String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let ps = PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let mut cmd = new_command(&ps);
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    let out = run_with_timeout(cmd, Duration::from_secs(120))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -112,8 +136,7 @@ pub fn compute_bytes_sha256(bytes: &[u8]) -> String {
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path)
-        .map_err(|e| format!("无法读取文件 {} ({})", path.display(), e))?;
+    let bytes = fs::read(path).map_err(|e| format!("无法读取文件 {} ({})", path.display(), e))?;
     Ok(compute_bytes_sha256(&bytes))
 }
 
@@ -140,61 +163,69 @@ pub fn is_blank_rom(bytes: &[u8]) -> bool {
     all_zero || all_ff
 }
 
-/// Scans a raw BIOS binary for the AMI Aptio "$FID" header (0x24 0x46 0x49 0x44)
-/// and extracts the adjacent ASCII board fingerprint tag + hex offset.
+fn scan_token(slice: &[u8]) -> Option<String> {
+    let mut token = String::new();
+    let mut best = String::new();
+    for &b in slice {
+        if b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-' {
+            token.push(b as char);
+            if token.len() >= 5 && token.len() <= 12 && token.len() > best.len() {
+                best = token.clone();
+            }
+        } else {
+            token.clear();
+        }
+    }
+    if best.len() >= 5 { Some(best) } else { None }
+}
+
+/// Scans every `$FID` occurrence. Returns None when missing or contradictory.
 pub fn extract_ami_fid(bytes: &[u8]) -> Option<(String, String)> {
     if bytes.len() < 24 {
         return None;
     }
-    for i in 0..bytes.len().saturating_sub(24) {
+    let mut hits: Vec<(String, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i + 4 <= bytes.len() {
         if &bytes[i..i + 4] == b"$FID" {
             let end = (i + 36).min(bytes.len());
-            let slice = &bytes[i + 4..end];
-            let mut token = String::new();
-            let mut best = String::new();
-            for &b in slice {
-                if b.is_ascii_uppercase()
-                    || b.is_ascii_digit()
-                    || b == b'_'
-                    || b == b'-'
-                {
-                    token.push(b as char);
-                    if token.len() > best.len() && token.len() <= 12 {
-                        best = token.clone();
-                    }
-                } else {
-                    if token.len() >= 5 {
-                        best = token.clone();
-                        break;
-                    }
-                    token.clear();
-                }
+            if let Some(tok) = scan_token(&bytes[i + 4..end]) {
+                hits.push((tok, i));
             }
-            let fid = if best.len() >= 5 {
-                best
-            } else {
-                "AMI_FID_FOUND".to_string()
-            };
-            let offset = format!("0x{:08X}", i);
-            return Some((fid, offset));
         }
+        i += 1;
     }
-    None
+    if hits.is_empty() {
+        return None;
+    }
+    let first = hits[0].0.clone();
+    if hits.iter().any(|(s, _)| !s.eq_ignore_ascii_case(&first)) {
+        return None;
+    }
+    Some((first, format!("0x{:08X}", hits[0].1)))
 }
 
-fn run_hidden_powershell(script: &str) -> Result<String, String> {
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("调用 PowerShell 失败: {}", e))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+fn inspect_artifact(path: &str) -> Result<ArtifactView, GateError> {
+    let p = Path::new(path);
+    let bytes = fs::read(p).map_err(|e| GateError::with_detail("artifact_unreadable", "无法读取固件文件", e.to_string()))?;
+    let sha256 = compute_bytes_sha256(&bytes);
+    let (detected_fid, fid_offset_hex) = match extract_ami_fid(&bytes) {
+        Some((fid, off)) => (Some(fid), Some(off)),
+        None => (None, None),
+    };
+    let file_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    Ok(ArtifactView {
+        path: p.display().to_string(),
+        file_name,
+        size_bytes: bytes.len() as u64,
+        sha256,
+        detected_fid,
+        fid_offset_hex,
+        is_blank_or_corrupt: is_blank_rom(&bytes),
+    })
 }
 
 #[tauri::command]
@@ -202,28 +233,37 @@ pub fn check_runtime_env() -> Result<RuntimeEnvStatus, String> {
     let root = resolve_app_root();
     let fpt_path = root.join("bin").join("FPTW64.exe");
     let fpt_found = fpt_path.exists();
-    let fpt_sha = if fpt_found {
-        compute_file_sha256(&fpt_path).ok()
-    } else {
-        None
-    };
-
+    let fpt_sha = if fpt_found { compute_file_sha256(&fpt_path).ok() } else { None };
     let dll_path = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll");
-    let dll_bak_path = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak");
-
+    let dll_bak = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak");
     Ok(RuntimeEnvStatus {
         cwd: root.display().to_string(),
         fptw64_found: fpt_found,
         fptw64_path: fpt_path.display().to_string(),
         fptw64_sha256: fpt_sha,
-        bak_dir_exists: root.join("bak").exists(),
+        bak_dir_exists: data_root().join("bak").exists(),
+        data_dir: data_root().display().to_string(),
         mcupdate_dll_active: dll_path.exists(),
-        mcupdate_backup_exists: dll_bak_path.exists(),
+        mcupdate_backup_exists: dll_bak.exists(),
     })
 }
 
 #[tauri::command]
-pub fn probe_hardware() -> Result<HardwareProbeResult, String> {
+pub fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
+    let s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.snapshot()
+}
+
+#[tauri::command]
+pub fn reset_session(state: State<'_, AppState>) -> Snapshot {
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    *s = Session::new();
+    s.push_event("INFO", "已重置本次会话");
+    s.snapshot()
+}
+
+#[tauri::command]
+pub async fn probe_hardware(state: State<'_, AppState>) -> Result<Snapshot, GateError> {
     let ps_script = r#"
 $board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1 Manufacturer, Product
 $bios  = Get-CimInstance Win32_BIOS | Select-Object -First 1 SMBIOSBIOSVersion, ReleaseDate
@@ -243,319 +283,288 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
 "#;
 
     let json_text = run_hidden_powershell(ps_script).unwrap_or_else(|_| "{}".to_string());
-    let parsed: serde_json::Value =
-        serde_json::from_str(&json_text).unwrap_or_else(|_| serde_json::json!({}));
+    let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap_or_else(|_| serde_json::json!({}));
 
-    let vendor = parsed["vendor"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("UNKNOWN")
-        .to_string();
-    let board_model = parsed["boardModel"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("X99 Motherboard")
-        .to_string();
-    let bios_version = parsed["biosVersion"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown")
-        .to_string();
-    let bios_date = parsed["biosDate"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown")
-        .to_string();
-    let cpu_model = parsed["cpuModel"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown Xeon")
-        .to_string();
+    let vendor = parsed["vendor"].as_str().filter(|s| !s.is_empty()).unwrap_or("UNKNOWN").to_string();
+    let board_model = parsed["boardModel"].as_str().filter(|s| !s.is_empty()).unwrap_or("X99 Motherboard").to_string();
+    let bios_version = parsed["biosVersion"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown").to_string();
+    let bios_date = parsed["biosDate"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown").to_string();
+    let cpu_model = parsed["cpuModel"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown Xeon").to_string();
     let socket_count = parsed["socketCount"].as_u64().unwrap_or(1) as usize;
-    let topology = if socket_count >= 2 {
-        "DUAL_SOCKET".to_string()
-    } else {
-        "SINGLE_SOCKET".to_string()
-    };
-    let memory_summary = parsed["memorySummary"]
-        .as_str()
-        .unwrap_or("Unknown")
-        .to_string();
-    let windows_version = parsed["windowsVersion"]
-        .as_str()
-        .unwrap_or("Windows")
-        .to_string();
+    let topology = if socket_count >= 2 { "DUAL_SOCKET".to_string() } else { "SINGLE_SOCKET".to_string() };
+    let memory_summary = parsed["memorySummary"].as_str().unwrap_or("Unknown").to_string();
+    let windows_version = parsed["windowsVersion"].as_str().unwrap_or("Windows").to_string();
 
-    // Optional read-only FPTW64 -I probe if ./bin/FPTW64.exe is present
     let fpt_path = resolve_fptw64_path();
     let mut raw_fpt_output = String::new();
     let mut spi_chip = "待放置 bin/FPTW64.exe 后只读检测".to_string();
     let mut me_version = "未知".to_string();
-    let mut me_status = "UNLOCKED".to_string();
+    // Never assume UNLOCKED. Unknown locks close the gate.
+    let mut me_status = "UNKNOWN".to_string();
+    let mut fid: Option<String> = None;
+    let mut fid_offset_hex: Option<String> = None;
 
     if fpt_path.exists() {
-        let mut cmd = Command::new(&fpt_path);
+        let mut cmd = new_command(&fpt_path);
         cmd.arg("-I");
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        if let Ok(out) = cmd.output() {
-            raw_fpt_output = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .trim()
-            .to_string();
-
-            for line in raw_fpt_output.lines() {
-                let lower = line.to_lowercase();
-                if lower.contains("flash device") || lower.contains("w25q") || lower.contains("mx25") || lower.contains("gd25") {
-                    spi_chip = line.trim().to_string();
+        match run_with_timeout(cmd, FPT_TIMEOUT) {
+            Ok(out) => {
+                raw_fpt_output = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
+                for line in raw_fpt_output.lines() {
+                    let lower = line.to_lowercase();
+                    if lower.contains("flash device") || lower.contains("w25q") || lower.contains("mx25") || lower.contains("gd25") {
+                        spi_chip = line.trim().to_string();
+                    }
+                    if lower.contains("me version") || lower.contains("fw version") {
+                        me_version = line.trim().to_string();
+                    }
                 }
-                if lower.contains("me version") || lower.contains("fw version") {
-                    me_version = line.trim().to_string();
-                }
-                if lower.contains("locked") || lower.contains("error 280") || lower.contains("protected") {
+                let lower_all = raw_fpt_output.to_lowercase();
+                if lower_all.contains("error 280") || lower_all.contains("protected range") {
                     me_status = "FD_LOCKED".to_string();
+                } else if lower_all.contains("me version") {
+                    me_status = "UNLOCKED".to_string();
+                }
+            }
+            Err(e) => raw_fpt_output = format!("FPT -I 读取失败: {}", e),
+        }
+
+        // Read the flash (read-only) to get the real $FID. SMBIOS does not carry it.
+        let probe_dir = data_root().join("probe");
+        let _ = fs::create_dir_all(&probe_dir);
+        let dump = probe_dir.join("fid_probe.bin");
+        let mut c2 = new_command(&fpt_path);
+        c2.arg("-D").arg(&dump).arg("-BIOS");
+        if let Ok(out) = run_with_timeout(c2, FPT_TIMEOUT) {
+            if out.status.success() {
+                if let Ok(bytes) = fs::read(&dump) {
+                    if let Some((f, off)) = extract_ami_fid(&bytes) {
+                        fid = Some(f);
+                        fid_offset_hex = Some(off);
+                    }
                 }
             }
         }
+        let _ = fs::remove_file(&dump);
     }
 
-    let mcupdate_dll_active =
-        Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
-
-    Ok(HardwareProbeResult {
-        vendor,
-        board_model,
-        bios_version,
-        bios_date,
-        cpu_model,
-        socket_count,
-        topology,
-        memory_summary,
-        windows_version,
-        spi_chip,
-        me_version,
-        me_status,
-        fid: None,
-        fid_offset_hex: None,
-        mcupdate_dll_active,
+    let mcupdate_dll_active = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
+    let probe = HardwareProbeResult {
+        vendor, board_model, bios_version, bios_date, cpu_model, socket_count, topology, memory_summary,
+        windows_version, spi_chip, me_version, me_status, fid, fid_offset_hex, mcupdate_dll_active,
         raw_fpt_output,
-    })
-}
-
-#[tauri::command]
-pub fn inspect_rom_file(path: String) -> Result<RomInspectionResult, String> {
-    let p = Path::new(&path);
-    let bytes = fs::read(p).map_err(|e| format!("读取镜像文件失败: {}", e))?;
-    let sha256 = compute_bytes_sha256(&bytes);
-    let (detected_fid, fid_offset_hex) = match extract_ami_fid(&bytes) {
-        Some((fid, off)) => (Some(fid), Some(off)),
-        None => (None, None),
+        probed_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
-    let file_name = p
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or(path);
 
-    Ok(RomInspectionResult {
-        file_name,
-        size_bytes: bytes.len() as u64,
-        sha256,
-        detected_fid,
-        fid_offset_hex,
-        is_blank_or_corrupt: is_blank_rom(&bytes),
-    })
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.probe = Some(probe);
+    s.artifact = None;
+    s.backup = None;
+    s.armed = false;
+    s.flash = None;
+    s.push_event("SUCCESS", "只读硬件体检完成（新的事实已重置旧固件/备份凭证）");
+    Ok(s.snapshot())
 }
 
 #[tauri::command]
-pub fn backup_original_bios(
-    detected_fid: String,
-    generate_restore_bat: bool,
-) -> Result<BackupResult, String> {
-    let root = resolve_app_root();
-    let fpt_path = root.join("bin").join("FPTW64.exe");
-    if !fpt_path.exists() {
-        return Err(format!(
-            "未找到刷写器：请将 Intel FPTW64.exe 放置于 {}",
-            fpt_path.display()
-        ));
+pub fn inspect_rom_file(path: String) -> Result<ArtifactView, GateError> {
+    inspect_artifact(&path)
+}
+
+#[tauri::command]
+pub fn bind_artifact(state: State<'_, AppState>, path: String) -> Result<Snapshot, GateError> {
+    let view = inspect_artifact(&path)?;
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.artifact = Some(view.clone());
+    s.backup = None;
+    s.armed = false;
+    s.flash = None;
+    s.push_event("INFO", format!("已绑定固件 {}（SHA-256 {}）", view.file_name, &view.sha256[..view.sha256.len().min(16)]));
+    Ok(s.snapshot())
+}
+
+#[tauri::command]
+pub fn set_flash_mode(state: State<'_, AppState>, mode: String) -> Result<Snapshot, GateError> {
+    let normalized = mode.to_ascii_uppercase();
+    if normalized != "BIOS_ONLY" && normalized != "FULL" {
+        return Err(GateError::new("invalid_flash_mode", "刷写模式只能是 BIOS_ONLY 或 FULL"));
     }
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.flash_mode = normalized;
+    s.armed = false;
+    Ok(s.snapshot())
+}
 
-    let bak_dir = root.join("bak");
-    fs::create_dir_all(&bak_dir)
-        .map_err(|e| format!("无法创建 bak/ 目录: {}", e))?;
-
-    let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let safe_fid: String = detected_fid
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    let fid_prefix = if safe_fid.is_empty() {
-        "X99".to_string()
-    } else {
-        safe_fid
+#[tauri::command]
+pub async fn backup_original_bios(state: State<'_, AppState>, generate_restore_bat: bool) -> Result<Snapshot, GateError> {
+    let (fid, fid_prefix) = {
+        let s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+        let fid = s
+            .probe
+            .as_ref()
+            .and_then(|p| p.fid.clone())
+            .filter(|f| !f.is_empty())
+            .ok_or_else(|| GateError::new("fid_unavailable", "尚未从 SPI 读到主板 $FID，请先完成只读硬件体检"))?;
+        let safe: String = fid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        (fid, if safe.is_empty() { "X99".to_string() } else { safe })
     };
 
+    let fpt_path = resolve_fptw64_path();
+    if !fpt_path.exists() {
+        return Err(GateError::with_detail("fpt_missing", "未找到刷写器 FPTW64.exe", fpt_path.display().to_string()));
+    }
+    let bak_dir = data_root().join("bak");
+    fs::create_dir_all(&bak_dir).map_err(|e| GateError::with_detail("backup_io", "无法创建 bak/ 目录", e.to_string()))?;
+    let stamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
     let dump_a = bak_dir.join(format!("{}_orig_{}.bin", fid_prefix, stamp));
     let dump_b = bak_dir.join(format!("{}_orig_{}_verify.bin", fid_prefix, stamp));
 
-    // Read Dump A
-    let mut cmd_a = Command::new(&fpt_path);
-    cmd_a.args(["-D", &dump_a.to_string_lossy(), "-BIOS"]);
-    #[cfg(target_os = "windows")]
-    cmd_a.creation_flags(CREATE_NO_WINDOW);
-    let out_a = cmd_a
-        .output()
-        .map_err(|e| format!("第 1 次读取原厂备份失败: {}", e))?;
+    let mut ca = new_command(&fpt_path);
+    ca.arg("-D").arg(&dump_a).arg("-BIOS");
+    let out_a = run_with_timeout(ca, FPT_TIMEOUT).map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
     if !out_a.status.success() || !dump_a.exists() {
-        return Err(format!(
-            "FPTW64 读取原厂备份失败（请确认已以管理员权限运行）：{}",
-            String::from_utf8_lossy(&out_a.stderr)
-        ));
+        return Err(GateError::new("backup_failed", "FPTW64 读取原厂备份失败（请确认以管理员权限运行）"));
     }
-
-    // Read Dump B (dual-read verification)
-    let mut cmd_b = Command::new(&fpt_path);
-    cmd_b.args(["-D", &dump_b.to_string_lossy(), "-BIOS"]);
-    #[cfg(target_os = "windows")]
-    cmd_b.creation_flags(CREATE_NO_WINDOW);
-    let out_b = cmd_b
-        .output()
-        .map_err(|e| format!("第 2 次回读校验失败: {}", e))?;
+    let mut cb = new_command(&fpt_path);
+    cb.arg("-D").arg(&dump_b).arg("-BIOS");
+    let out_b = run_with_timeout(cb, FPT_TIMEOUT).map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
     if !out_b.status.success() || !dump_b.exists() {
-        return Err("第 2 次回读校验未能生成镜像文件，请重试".to_string());
+        return Err(GateError::new("backup_failed", "第 2 次回读校验未能生成镜像文件，请重试"));
     }
 
-    let bytes_a = fs::read(&dump_a).map_err(|e| format!("读取 Dump A 失败: {}", e))?;
-    let bytes_b = fs::read(&dump_b).map_err(|e| format!("读取 Dump B 失败: {}", e))?;
-
+    let bytes_a = fs::read(&dump_a).map_err(|e| GateError::with_detail("backup_io", "读取 Dump A 失败", e.to_string()))?;
+    let bytes_b = fs::read(&dump_b).map_err(|e| GateError::with_detail("backup_io", "读取 Dump B 失败", e.to_string()))?;
     let hash_a = compute_bytes_sha256(&bytes_a);
     let hash_b = compute_bytes_sha256(&bytes_b);
     let hashes_match = hash_a == hash_b;
     let blank_check_passed = !is_blank_rom(&bytes_a) && bytes_a.len() >= 1_048_576;
-
-    // Clean up redundant second dump after verification
     let _ = fs::remove_file(&dump_b);
-
     if !hashes_match || !blank_check_passed {
-        return Err(format!(
-            "双向校验未通过：Dump A ({}) 与 Dump B ({}) 不一致或检测到全 00/FF 坏读取",
-            &hash_a[..12],
-            &hash_b[..12]
-        ));
+        return Err(GateError::new("backup_verify_failed", "双向校验未通过：两次回读不一致或为全 00/FF 坏读取"));
     }
 
-    let mut restore_bat_path = None;
+    let mut restore_bat_path: Option<String> = None;
     if generate_restore_bat {
         let bat_file = bak_dir.join(format!("restore_{}_orig.bat", fid_prefix));
         let bat_content = format!(
-            "@echo off\r\nchcp 65001 >nul\r\necho SnowMod X99 原厂 BIOS 紧急回滚脚本\r\necho 备份文件: {}\r\necho SHA-256:  {}\r\npause\r\n\"..\\bin\\FPTW64.exe\" -F \"{}\" -BIOS\r\npause\r\n",
-            dump_a.display(),
-            hash_a,
-            dump_a.display()
+            "@echo off\r\nchcp 65001 >nul\r\nset \"FPT=%~dp0..\\bin\\FPTW64.exe\"\r\necho SnowMod X99 原厂 BIOS 紧急回滚脚本\r\necho 备份文件: {}\r\necho SHA-256:  {}\r\npause\r\n\"%FPT%\" -F \"{}\" -BIOS\r\npause\r\n",
+            dump_a.display(), hash_a, dump_a.display()
         );
         if fs::write(&bat_file, bat_content).is_ok() {
             restore_bat_path = Some(bat_file.display().to_string());
         }
     }
 
-    Ok(BackupResult {
-        file_path: dump_a.display().to_string(),
-        file_size_bytes: bytes_a.len() as u64,
-        dump_a_hash: hash_a,
-        dump_b_hash: hash_b,
-        hashes_match,
-        blank_check_passed,
+    let proof = serde_json::json!({ "schema": 1, "fid": fid, "sha256": hash_a, "sizeBytes": bytes_a.len(), "path": dump_a.display().to_string(), "timestamp": stamp });
+    let _ = fs::write(bak_dir.join(format!("{}_orig_proof.json", fid_prefix)), proof.to_string());
+
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.backup = Some(BackupProofView {
+        path: dump_a.display().to_string(),
+        sha256: hash_a,
+        size_bytes: bytes_a.len() as u64,
         timestamp: Local::now().format("%H:%M:%S").to_string(),
         restore_bat_path,
-    })
+    });
+    s.armed = false;
+    s.flash = None;
+    s.push_event("SUCCESS", "原厂备份双向校验通过，已写入备份凭证 proof.json");
+    Ok(s.snapshot())
 }
 
-/// Unbypassable Rust-side flash guardrail: frontend cannot skip $FID, bak/, or ME checks.
 #[tauri::command]
-pub fn execute_guarded_flash(req: FlashRequest) -> Result<FlashResult, String> {
+pub fn arm_flash(state: State<'_, AppState>, typed_fid: String, power_confirmed: bool) -> Result<Snapshot, GateError> {
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    let gates = build_gates(&s);
+    if let Some(bad) = gates.iter().find(|g| !g.ok) {
+        return Err(GateError::with_detail("gate_blocked", format!("护栏未通过：{}", bad.label), bad.detail.clone()));
+    }
+    let probe_fid = s.probe.as_ref().and_then(|p| p.fid.clone()).unwrap_or_default();
+    if !typed_fid.trim().eq_ignore_ascii_case(&probe_fid) {
+        return Err(GateError::new("fid_typed_mismatch", "输入的 $FID 与主板 $FID 不一致"));
+    }
+    if !power_confirmed {
+        return Err(GateError::new("power_not_confirmed", "请确认供电稳定并已退出监控软件"));
+    }
+    s.armed = true;
+    s.push_event("INFO", "用户已输入 $FID 确认，刷写已解锁（armed）");
+    Ok(s.snapshot())
+}
+
+#[tauri::command]
+pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapshot, GateError> {
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.armed {
+        return Err(GateError::new("not_armed", "刷写尚未解锁：请先通过全部护栏并输入 $FID 确认"));
+    }
+    let gates = build_gates(&s);
+    if let Some(bad) = gates.iter().find(|g| !g.ok) {
+        s.armed = false;
+        return Err(GateError::with_detail("gate_blocked", format!("护栏未通过：{}", bad.label), bad.detail.clone()));
+    }
+    let artifact = s.artifact.clone().ok_or_else(|| GateError::new("no_artifact", "未选择固件"))?;
+    let backup = s.backup.clone().ok_or_else(|| GateError::new("no_backup", "未完成原厂备份"))?;
     let fpt_path = resolve_fptw64_path();
     if !fpt_path.exists() {
-        return Err(format!(
-            "未找到 {}，拒绝执行刷写",
-            fpt_path.display()
-        ));
+        return Err(GateError::with_detail("fpt_missing", "未找到刷写器 FPTW64.exe", fpt_path.display().to_string()));
     }
 
-    // Gate 1: Verify FPTW64.exe integrity when enabled
-    if req.verify_fptw64_hash {
-        if let Some(expected) = req.expected_fptw64_sha256.as_deref() {
-            if !expected.trim().is_empty() {
-                let actual = compute_file_sha256(&fpt_path)?;
-                if actual.to_lowercase() != expected.trim().to_lowercase() {
-                    return Err(format!(
-                        "FPTW64.exe SHA-256 校验失败，已硬性阻止提权执行 (实际: {})",
-                        actual
-                    ));
+    // Re-hash immediately before execution: detects TOCTOU / file changed after binding.
+    let fw_bytes = fs::read(&artifact.path).map_err(|e| GateError::with_detail("artifact_unreadable", "无法读取待刷固件", e.to_string()))?;
+    if compute_bytes_sha256(&fw_bytes) != artifact.sha256 {
+        s.armed = false;
+        return Err(GateError::new("artifact_changed", "固件文件在绑定后已变更，SHA-256 不一致，已拒绝刷写"));
+    }
+    let bak_bytes = fs::read(&backup.path).map_err(|e| GateError::with_detail("backup_unreadable", "无法读取原厂备份", e.to_string()))?;
+    if compute_bytes_sha256(&bak_bytes) != backup.sha256 {
+        s.armed = false;
+        return Err(GateError::new("backup_changed", "原厂备份文件已被改动，SHA-256 不一致，已拒绝刷写"));
+    }
+
+    let mut cmd = new_command(&fpt_path);
+    cmd.arg("-F").arg(&artifact.path);
+    let mut command_line = format!("{} -F \"{}\"", fpt_path.display(), artifact.path);
+    if s.flash_mode != "FULL" {
+        cmd.arg("-BIOS");
+        command_line.push_str(" -BIOS");
+    }
+    let out = match run_with_timeout(cmd, FPT_TIMEOUT) {
+        Ok(o) => o,
+        Err(e) => return Err(GateError::with_detail("flash_exec_failed", "启动或等待 FPTW64 失败", e)),
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let success = out.status.success();
+    let mut verified = false;
+    if success {
+        let verify_dir = data_root().join("verify");
+        let _ = fs::create_dir_all(&verify_dir);
+        let vpath = verify_dir.join(format!("verify_{}.bin", Local::now().format("%Y%m%d_%H%M%S")));
+        let mut vc = new_command(&fpt_path);
+        vc.arg("-D").arg(&vpath);
+        if s.flash_mode != "FULL" {
+            vc.arg("-BIOS");
+        }
+        if let Ok(vout) = run_with_timeout(vc, FPT_TIMEOUT) {
+            if vout.status.success() {
+                if let Ok(vbytes) = fs::read(&vpath) {
+                    verified = compute_bytes_sha256(&vbytes) == artifact.sha256;
                 }
             }
         }
+        let _ = fs::remove_file(&vpath);
     }
-
-    // Gate 2: Scan target firmware binary stream directly for AMI $FID
-    let fw_path = Path::new(&req.firmware_path);
-    let fw_bytes = fs::read(fw_path)
-        .map_err(|e| format!("无法读取待刷固件 {}: {}", fw_path.display(), e))?;
-    if is_blank_rom(&fw_bytes) {
-        return Err("待刷固件为空或损坏镜像，硬性禁止刷入".to_string());
-    }
-    let (fw_fid, _) = extract_ami_fid(&fw_bytes)
-        .ok_or_else(|| "待刷固件二进制流中未检出合法 AMI $FID 签名，硬性禁止刷入".to_string())?;
-    if fw_fid.to_uppercase() != req.detected_fid.trim().to_uppercase() {
-        return Err(format!(
-            "$FID 指纹不匹配熔断：主板={} / 固件={}",
-            req.detected_fid, fw_fid
-        ));
-    }
-
-    // Gate 3: Verify bak/ original backup exists, is non-blank, and matches recorded SHA-256
-    let bak_path = Path::new(&req.backup_path);
-    let bak_bytes = fs::read(bak_path)
-        .map_err(|_| "未检测到有效的 bak/ 原厂备份文件，硬性禁止刷写".to_string())?;
-    if is_blank_rom(&bak_bytes) {
-        return Err("bak/ 原厂备份为全 00/FF 坏读取，拒绝继续刷写".to_string());
-    }
-    let actual_bak_hash = compute_bytes_sha256(&bak_bytes);
-    if !req.expected_backup_sha256.trim().is_empty()
-        && actual_bak_hash.to_lowercase() != req.expected_backup_sha256.trim().to_lowercase()
-    {
-        return Err("bak/ 原厂备份 SHA-256 与校验记录不一致，拒绝刷写".to_string());
-    }
-
-    // Gate 4: Block FULL flash when ME / Flash Descriptor is locked
-    if req.me_locked && req.flash_mode == "FULL" {
-        return Err("检测到 Flash Descriptor / ME 锁定，已硬性禁止 FULL 全片写入".to_string());
-    }
-
-    let mut args = vec!["-F".to_string(), req.firmware_path.clone()];
-    if req.flash_mode != "FULL" {
-        args.push("-BIOS".to_string());
-    }
-
-    let command_line = format!("{} {}", fpt_path.display(), args.join(" "));
-    let mut cmd = Command::new(&fpt_path);
-    cmd.args(&args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("启动 FPTW64.exe 失败: {}", e))?;
-
-    Ok(FlashResult {
-        success: output.status.success(),
+    s.flash = Some(FlashOutcomeView {
+        success,
+        verified,
         command_line,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+        stdout,
+        stderr,
+        timestamp: Local::now().format("%H:%M:%S").to_string(),
+    });
+    s.armed = false;
+    s.push_event(if success && verified { "SUCCESS" } else { "BLOCK" }, "刷写流程结束：检查回读校验结果");
+    Ok(s.snapshot())
 }
 
 #[tauri::command]
@@ -565,13 +574,8 @@ pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
     } else {
         r#"ren "C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak" "mcupdate_GenuineIntel.dll""#
     };
-
-    let ps = format!(
-        "Start-Process cmd.exe -ArgumentList '/c {}' -Verb RunAs -Wait",
-        inner_cmd.replace('\'', "''")
-    );
+    let ps = format!("Start-Process cmd.exe -ArgumentList '/c {}' -Verb RunAs -Wait", inner_cmd.replace('\'', "''"));
     run_hidden_powershell(&ps)?;
-
     let active_now = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
     if disable && !active_now {
         Ok("已成功重命名 mcupdate_GenuineIntel.dll，重启后 BIOS 鸡血微码将生效".to_string())

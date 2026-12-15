@@ -1,3 +1,5 @@
+> **v0.2 重构说明（2026-12-15）**：主入口已切到 Rust `Session`/`Snapshot` 驱动的最小安全流程（详见 [docs/IMPLEMENTATION_NOTES_v0.2.md](docs/IMPLEMENTATION_NOTES_v0.2.md)）。旧演示视图暂未接入。
+
 # SnowMod X99 安全助手
 
 面向 X99 平台 BIOS 众测的轻量级 Windows 客户端，把 **“先备份、再校验、最后刷写”** 的工程习惯做成不可绕过的程序护栏，尽可能降低手动命令行刷写带来的错刷、漏备与变砖风险。

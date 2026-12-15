@@ -1,42 +1,9 @@
-export interface NativeRuntimeEnv {
-  cwd: string;
-  fptw64Found: boolean;
-  fptw64Path: string;
-  fptw64Sha256: string | null;
-  bakDirExists: boolean;
-  mcupdateDllActive: boolean;
-  mcupdateBackupExists: boolean;
-}
-
-export interface NativeProbeResult {
-  vendor: string;
-  boardModel: string;
-  biosVersion: string;
-  biosDate: string;
-  cpuModel: string;
-  socketCount: number;
-  topology: 'SINGLE_SOCKET' | 'DUAL_SOCKET';
-  memorySummary: string;
-  windowsVersion: string;
-  spiChip: string;
-  meVersion: string;
-  meStatus: 'UNLOCKED' | 'FD_LOCKED' | 'DISABLED_HAP';
-  fid: string | null;
-  fidOffsetHex: string | null;
-  mcupdateDllActive: boolean;
-  rawFptOutput: string;
-}
-
-export interface NativeBackupResult {
-  filePath: string;
-  fileSizeBytes: number;
-  dumpAHash: string;
-  dumpBHash: string;
-  hashesMatch: boolean;
-  blankCheckPassed: boolean;
-  timestamp: string;
-  restoreBatPath: string | null;
-}
+import type {
+  ArtifactView,
+  FlasherSnapshot,
+  GateError,
+  RuntimeEnvStatus,
+} from '../types/session';
 
 interface TauriGlobal {
   core?: {
@@ -53,32 +20,60 @@ export function isNativeTauriRuntime(): boolean {
   return getTauriInvoke() !== null;
 }
 
-export async function invokeCheckRuntimeEnv(): Promise<NativeRuntimeEnv | null> {
+function requireInvoke() {
   const invoke = getTauriInvoke();
-  if (!invoke) return null;
-  return invoke<NativeRuntimeEnv>('check_runtime_env');
+  if (!invoke) throw { code: 'not_tauri', message: '此功能需要在 SnowMod X99 安全助手的 Tauri 桌面应用中运行' } as GateError;
+  return invoke;
 }
 
-export async function invokeProbeHardware(): Promise<NativeProbeResult | null> {
-  const invoke = getTauriInvoke();
-  if (!invoke) return null;
-  return invoke<NativeProbeResult>('probe_hardware');
+export async function invokeGetSnapshot(): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('get_snapshot');
 }
 
-export async function invokeBackupOriginalBios(
-  detectedFid: string,
-  generateRestoreBat: boolean
-): Promise<NativeBackupResult | null> {
-  const invoke = getTauriInvoke();
-  if (!invoke) return null;
-  return invoke<NativeBackupResult>('backup_original_bios', {
-    detectedFid,
-    generateRestoreBat,
-  });
+export async function invokeProbeHardware(): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('probe_hardware');
 }
 
-export async function invokeToggleWin11Mcupdate(disable: boolean): Promise<string | null> {
-  const invoke = getTauriInvoke();
-  if (!invoke) return null;
-  return invoke<string>('toggle_win11_mcupdate', { disable });
+export async function invokeInspectRomFile(path: string): Promise<ArtifactView> {
+  return requireInvoke()<ArtifactView>('inspect_rom_file', { path });
+}
+
+export async function invokeBindArtifact(path: string): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('bind_artifact', { path });
+}
+
+export async function invokeSetFlashMode(mode: 'BIOS_ONLY' | 'FULL'): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('set_flash_mode', { mode });
+}
+
+export async function invokeBackupOriginalBios(generateRestoreBat: boolean): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('backup_original_bios', { generateRestoreBat });
+}
+
+export async function invokeArmFlash(typedFid: string, powerConfirmed: boolean): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('arm_flash', { typedFid, powerConfirmed });
+}
+
+export async function invokeExecuteGuardedFlash(): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('execute_guarded_flash');
+}
+
+export async function invokeResetSession(): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('reset_session');
+}
+
+export async function invokeCheckRuntimeEnv(): Promise<RuntimeEnvStatus> {
+  return requireInvoke()<RuntimeEnvStatus>('check_runtime_env');
+}
+
+export async function invokeToggleWin11Mcupdate(disable: boolean): Promise<string> {
+  return requireInvoke()<string>('toggle_win11_mcupdate', { disable });
+}
+
+export function asGateError(err: unknown): GateError {
+  if (err && typeof err === 'object' && 'message' in err) {
+    const e = err as Partial<GateError> & { message: string };
+    return { code: e.code ?? 'unknown', message: e.message, detail: e.detail ?? null };
+  }
+  return { code: 'unknown', message: String(err) };
 }
