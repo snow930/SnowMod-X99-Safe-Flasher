@@ -38,6 +38,8 @@ pub struct RuntimeEnvStatus {
     pub data_dir: String,
     pub mcupdate_dll_active: bool,
     pub mcupdate_backup_exists: bool,
+    pub is_admin: bool,
+    pub app_version: String,
 }
 
 pub(crate) fn data_root() -> PathBuf {
@@ -276,7 +278,16 @@ pub fn check_runtime_env() -> Result<RuntimeEnvStatus, String> {
         data_dir: data_root().display().to_string(),
         mcupdate_dll_active: dll_path.exists(),
         mcupdate_backup_exists: dll_bak.exists(),
+        is_admin: crate::startup::is_running_as_admin(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+#[tauri::command]
+pub fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), GateError> {
+    crate::startup::relaunch_elevated().map_err(|e| GateError::new("relaunch_failed", e))?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]

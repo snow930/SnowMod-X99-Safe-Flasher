@@ -91,6 +91,8 @@ export interface RuntimeEnvStatus {
   dataDir: string;
   mcupdateDllActive: boolean;
   mcupdateBackupExists: boolean;
+  isAdmin: boolean;
+  appVersion: string;
 }
 export interface ManifestVariant {
   name: string;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react';
 import {
   asGateError,
   invokeArmFlash,
@@ -14,6 +14,7 @@ import {
   invokeRefreshManifest,
   invokeGetSnapshot,
   invokeProbeHardware,
+  invokeRelaunchAsAdmin,
   invokeResetSession,
   invokeSampleAllCoreTurbo,
   invokeSetFidOverride,
@@ -71,6 +72,25 @@ const DLL_STATE_LABEL: Record<string, string> = {
   STOCK_INTEL: '原厂 Intel 微码文件',
   MISSING_DANGER: '高危：微码 DLL 缺失',
   UNKNOWN: '未知',
+};
+
+const BOARD_STATUS_LABEL: Record<string, { text: string; style: string }> = {
+  verified: { text: '已实机验证', style: 'bg-emerald-100 text-emerald-800' },
+  community: { text: '社区已实测', style: 'bg-blue-100 text-blue-800' },
+  untested: { text: '未实机测试', style: 'bg-amber-100 text-amber-800' },
+};
+
+const MEMORY_LABEL: Record<string, string> = {
+  ANY: 'DDR4 / DDR3 通用',
+  DDR4: 'DDR4 内存',
+  DDR3: 'DDR3 内存',
+};
+
+const EVENT_LEVEL_LABEL: Record<string, string> = {
+  INFO: '信息',
+  SUCCESS: '成功',
+  BLOCK: '拦截',
+  WARN: '警告',
 };
 
 function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
@@ -208,6 +228,17 @@ export default function App() {
     }
   };
 
+  const handleRelaunchAsAdmin = async () => {
+    setBusy('正在请求管理员权限并重启…');
+    setError(null);
+    try {
+      await invokeRelaunchAsAdmin();
+    } catch (e) {
+      setError(asGateError(e));
+      setBusy(null);
+    }
+  };
+
   const handlePickLocalFile = async () => {
     setError(null);
     try {
@@ -225,11 +256,47 @@ export default function App() {
       <header className="border-b border-slate-200 bg-white px-6 py-4">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
           <h1 className="text-lg font-bold">SnowMod X99 安全助手</h1>
-          <span className="text-xs text-slate-500">Rust Session 驱动 · 前端只读 Snapshot</span>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600">
+              v{env?.appVersion ?? '0.2.6'}
+            </span>
+            {env && (
+              env.isAdmin ? (
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 border border-emerald-200">
+                  <ShieldCheck className="h-3.5 w-3.5" /> 管理员模式
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded bg-red-50 px-2.5 py-1 font-medium text-red-700 border border-red-200">
+                  <ShieldAlert className="h-3.5 w-3.5" /> 当前非管理员
+                </span>
+              )
+            )}
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-5xl space-y-4 p-6">
+        {env && !env.isAdmin && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <div>
+                <div className="font-semibold">需要管理员权限才能正常使用全部功能</div>
+                <div className="mt-0.5 text-red-800">
+                  SPI 芯片体检、BIOS 备份、安全刷写以及 Win11 微码安全旁路均需管理员权限；请点击右侧按钮立即提权重启。
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!!busy}
+              onClick={handleRelaunchAsAdmin}
+              className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              以管理员身份重新启动
+            </button>
+          </div>
+        )}
         <section className="rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap gap-2">
             {STEP_NAMES.map((name, i) => (
@@ -254,13 +321,13 @@ export default function App() {
           </div>
         )}
 
-        {!snap && !error && <p className="text-sm text-slate-500">正在连接 Rust 后端…</p>}
+        {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
 
         {snap && (
           <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">01 · 只读硬件体检</h2>
+                <h2 className="text-sm font-semibold">01 · 硬件与微码体检（只读）</h2>
                 <button
                   type="button"
                   disabled={!!busy}
@@ -376,11 +443,11 @@ export default function App() {
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">02 · 固件包（在线/本地同一模型）</h2>
+              <h2 className="text-sm font-semibold">02 · 选择目标固件（在线库 / 本地文件）</h2>
               <div className="mt-3 rounded-md border border-blue-200 bg-blue-50/40 p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold">在线固件库</span>
-                  <span className="text-slate-500">{manifest ? 'manifest v' + manifest.schemaVersion + ' · ' + manifest.boardCount + ' 板型' : '未加载'}</span>
+                  <span className="font-semibold">官方固件库</span>
+                  <span className="text-slate-500">{manifest ? '已收录 ' + manifest.boardCount + ' 款主板' : '未加载'}</span>
                   <input value={manifestFilter} onChange={(e) => setManifestFilter(e.target.value)} placeholder="筛选板型 / $FID" className="rounded border border-slate-300 px-2 py-1" />
                   {probe?.fid && (
                     <label className="flex items-center gap-1 text-slate-600">
@@ -400,7 +467,19 @@ export default function App() {
                         </option>
                       ))}
                     </select>
-                    {selectedBoard && <span className="text-slate-500">{selectedBoard.status} · {selectedBoard.expectedMemory ?? ''} · {selectedBoard.pcbCheckNote}</span>}
+                    {selectedBoard && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-slate-600">
+                        <span className={'rounded px-1.5 py-0.5 text-[11px] font-medium ' + (BOARD_STATUS_LABEL[selectedBoard.status]?.style ?? 'bg-slate-200 text-slate-700')}>
+                          {BOARD_STATUS_LABEL[selectedBoard.status]?.text ?? selectedBoard.status}
+                        </span>
+                        {selectedBoard.expectedMemory && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
+                            {MEMORY_LABEL[selectedBoard.expectedMemory] ?? selectedBoard.expectedMemory}
+                          </span>
+                        )}
+                        {selectedBoard.pcbCheckNote && <span>{selectedBoard.pcbCheckNote}</span>}
+                      </div>
+                    )}
                   </div>
                 )}
                 {selectedBoard && (
@@ -474,7 +553,7 @@ export default function App() {
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">03 · 原厂备份（bak/，双向 SHA-256）</h2>
+                <h2 className="text-sm font-semibold">03 · 备份当前 BIOS（双次校验防坏读）</h2>
                 <button
                   type="button" disabled={!!busy || !probe}
                   onClick={() => run('正在原厂备份与双向校验…', () => invokeBackupOriginalBios(true))}
@@ -492,16 +571,20 @@ export default function App() {
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">04 · Rust 护栏 Gates（前端只读）</h2>
+              <h2 className="text-sm font-semibold">04 · 刷写前安全检查与执行</h2>
               <ul className="mt-2 divide-y divide-slate-100">
                 {snap.gates.map((g) => <GateRow key={g.id} gate={g} />)}
               </ul>
-              <div className="mt-3 flex items-center gap-2 text-xs">
-                <span>刷写模式</span>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-slate-700">刷写范围</span>
                 <button type="button" disabled={!!busy} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('BIOS_ONLY'))}
-                  className={'rounded px-2 py-1 ' + (snap.flashMode === 'BIOS_ONLY' ? 'bg-blue-700 text-white' : 'bg-slate-100')}>BIOS_ONLY</button>
+                  className={'rounded px-2.5 py-1 ' + (snap.flashMode === 'BIOS_ONLY' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700')}>
+                  仅刷 BIOS 区（推荐，保留原机 ME 与网卡 MAC）
+                </button>
                 <button type="button" disabled={!!busy || snap.meLocked} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('FULL'))}
-                  className={'rounded px-2 py-1 ' + (snap.flashMode === 'FULL' ? 'bg-blue-700 text-white' : 'bg-slate-100') + (snap.meLocked ? ' opacity-40' : '')}>FULL{snap.meLocked ? '（ME 锁定时禁用）' : ''}</button>
+                  className={'rounded px-2.5 py-1 ' + (snap.flashMode === 'FULL' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700') + (snap.meLocked ? ' opacity-40' : '')}>
+                  {snap.meLocked ? '整片刷写（ME 锁定时禁用）' : '整片刷写（需无 ME 锁）'}
+                </button>
               </div>
               {snap.artifact && !snap.fidMatched && (
                 <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -535,7 +618,7 @@ export default function App() {
                 <button type="button" disabled={!!busy}
                   onClick={() => run('正在写入 SPI Flash — 切勿断电…', invokeExecuteGuardedFlash)}
                   className="mt-3 w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                  执行安全刷写（{snap.flashMode}）
+                  执行安全刷写（{snap.flashMode === 'FULL' ? '整片 16M 模式' : '仅刷 BIOS 区 · 推荐'}）
                 </button>
               )}
               {snap.flash && (
@@ -549,10 +632,10 @@ export default function App() {
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">活动记录（Rust Session events）</h2>
+              <h2 className="text-sm font-semibold">操作日志</h2>
               <ul className="mt-2 space-y-1 text-xs">
                 {snap.events.slice().reverse().map((e, i) => (
-                  <li key={i}><span className="font-mono text-slate-400">{e.time}</span> <span className="font-semibold">{e.level}</span> · {e.message}</li>
+                  <li key={i}><span className="font-mono text-slate-400">{e.time}</span> <span className="font-semibold">{EVENT_LEVEL_LABEL[e.level] ?? e.level}</span> · {e.message}</li>
                 ))}
               </ul>
             </section>
@@ -561,7 +644,7 @@ export default function App() {
               <span>
                 {env ? ('FPTW64: ' + (env.fptw64Found ? env.fptw64Path : '未找到') + ' · 数据目录 ' + env.dataDir) : '未读取运行环境'}
               </span>
-              <button type="button" disabled={!!busy} onClick={() => run('重置会话…', invokeResetSession)} className="text-blue-700 underline">重置会话</button>
+              <button type="button" disabled={!!busy} onClick={() => run('正在重新开始…', invokeResetSession)} className="text-blue-700 underline">重新开始</button>
             </div>
           </>
         )}

@@ -77,6 +77,10 @@ export async function invokeCheckRuntimeEnv(): Promise<RuntimeEnvStatus> {
   return requireInvoke()<RuntimeEnvStatus>('check_runtime_env');
 }
 
+export async function invokeRelaunchAsAdmin(): Promise<void> {
+  return requireInvoke()<void>('relaunch_as_admin');
+}
+
 export async function invokeToggleWin11Mcupdate(disable: boolean): Promise<string> {
   return requireInvoke()<string>('toggle_win11_mcupdate', { disable });
 }

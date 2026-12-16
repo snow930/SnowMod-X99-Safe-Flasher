@@ -45,6 +45,7 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             guardrails::check_runtime_env,
+            guardrails::relaunch_as_admin,
             guardrails::get_snapshot,
             guardrails::reset_session,
             guardrails::probe_hardware,
