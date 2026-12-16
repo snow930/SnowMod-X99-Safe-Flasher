@@ -5,6 +5,7 @@
 //! the frontend anymore.
 
 use crate::manifest::{self, Manifest};
+use crate::microcode::{self, MicrocodeStatus, TurboSampleResult};
 use crate::session::{
     build_gates, AppState, ArtifactView, BackupProofView, FlashOutcomeView, GateError,
     HardwareProbeResult, Session, Snapshot,
@@ -63,7 +64,7 @@ fn resolve_fptw64_path() -> PathBuf {
     resolve_app_root().join("bin").join("FPTW64.exe")
 }
 
-fn new_command(exe: &Path) -> Command {
+pub(crate) fn new_command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     #[cfg(target_os = "windows")]
     {
@@ -82,7 +83,7 @@ fn new_fpt_command(fpt_path: &Path) -> Command {
 }
 
 /// Runs a child process with a hard timeout. `Command::output()` alone would wait forever.
-fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
+pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("启动子进程失败: {}", e))?;
     let mut out_pipe = child.stdout.take();
@@ -866,25 +867,54 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
 }
 
 #[tauri::command]
-pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
-    let inner_cmd = if disable {
-        r#"takeown /f "C:\Windows\System32\mcupdate_GenuineIntel.dll" /a && icacls "C:\Windows\System32\mcupdate_GenuineIntel.dll" /grant Administrators:F && ren "C:\Windows\System32\mcupdate_GenuineIntel.dll" "mcupdate_GenuineIntel.dll.snowmod_bak""#
-    } else {
-        r#"ren "C:\Windows\System32\mcupdate_GenuineIntel.dll.snowmod_bak" "mcupdate_GenuineIntel.dll""#
-    };
-    let ps = format!(
-        "Start-Process cmd.exe -ArgumentList '/c {}' -Verb RunAs -Wait",
-        inner_cmd.replace('\'', "''")
+pub fn get_microcode_status() -> MicrocodeStatus {
+    microcode::inspect_microcode_status(false)
+}
+
+#[tauri::command]
+pub async fn set_microcode_bypass(
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<MicrocodeStatus, GateError> {
+    let act = action.trim().to_ascii_lowercase();
+    let status =
+        tauri::async_runtime::spawn_blocking(move || microcode::apply_microcode_action(&act))
+            .await
+            .map_err(|e| {
+                GateError::with_detail("mcupdate_failed", "执行微码旁路操作失败", e.to_string())
+            })?
+            .map_err(|e| GateError::new("mcupdate_failed", e))?;
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.push_event(
+        if status.verdict_level == "error" {
+            "BLOCK"
+        } else {
+            "SUCCESS"
+        },
+        format!("微码旁路操作完成：{}", status.verdict_title),
     );
-    run_hidden_powershell(&ps)?;
-    let active_now = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
-    if disable && !active_now {
-        Ok("已成功重命名 mcupdate_GenuineIntel.dll，重启后 BIOS 鸡血微码将生效".to_string())
-    } else if !disable && active_now {
-        Ok("已恢复微软原厂 mcupdate_GenuineIntel.dll，重启后生效".to_string())
-    } else {
-        Err("操作未生效：请确认已在 UAC 弹窗中允许管理员权限，或目标文件已被修改".to_string())
-    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn sample_all_core_turbo(
+    state: State<'_, AppState>,
+) -> Result<TurboSampleResult, GateError> {
+    let res = tauri::async_runtime::spawn_blocking(microcode::sample_all_core_turbo)
+        .await
+        .map_err(|e| {
+            GateError::with_detail("turbo_sample_failed", "全核睿频实测失败", e.to_string())
+        })?
+        .map_err(|e| GateError::new("turbo_sample_failed", e))?;
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.push_event("INFO", format!("全核睿频实测：{}", res.summary));
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
+    let st = microcode::apply_microcode_action(if disable { "enable" } else { "restore" })?;
+    Ok(st.verdict_title)
 }
 fn curl_path() -> PathBuf {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());

@@ -119,3 +119,31 @@ export interface Manifest {
   boardCount: number;
   boards: ManifestBoard[];
 }
+
+export interface MicrocodeStatus {
+  cpuIdentifier: string;
+  cpuidSignature: string | null;
+  cpuArchKind: 'HASWELL_EP_V3' | 'BROADWELL_EP_V4' | 'OTHER' | string;
+  biosMicrocodeRev: string | null;
+  liveMicrocodeRev: string | null;
+  biosMicrocodeZero: boolean | null;
+  liveMicrocodeZero: boolean | null;
+  dllState: 'BYPASSED_SIGNED' | 'STOCK_INTEL' | 'MISSING_DANGER' | 'UNKNOWN' | string;
+  backupExists: boolean;
+  needsReboot: boolean;
+  verdictLevel: 'ok' | 'warn' | 'error' | 'info' | string;
+  verdictTitle: string;
+  verdictDetail: string;
+  recommendedAction: 'NONE' | 'ENABLE_BYPASS' | 'RESTORE_INTEL' | 'REPAIR_MISSING' | string;
+}
+
+export interface TurboSampleResult {
+  threadCount: number;
+  baseMhz: number;
+  peakAllCoreMhz: number;
+  peakPerfPct: number;
+  boostRatio: number;
+  likelyUnlocked: boolean;
+  summary: string;
+  sampledAt: string;
+}

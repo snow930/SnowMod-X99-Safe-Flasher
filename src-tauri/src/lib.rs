@@ -1,5 +1,6 @@
 mod guardrails;
 mod manifest;
+mod microcode;
 mod session;
 mod startup;
 
@@ -55,6 +56,9 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::backup_original_bios,
             guardrails::arm_flash,
             guardrails::execute_guarded_flash,
+            guardrails::get_microcode_status,
+            guardrails::set_microcode_bypass,
+            guardrails::sample_all_core_turbo,
             guardrails::toggle_win11_mcupdate,
             guardrails::get_manifest,
             guardrails::refresh_manifest,

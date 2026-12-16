@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FolderOpen, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import {
   asGateError,
   invokeArmFlash,
@@ -9,16 +9,26 @@ import {
   invokeDownloadVariant,
   invokeExecuteGuardedFlash,
   invokeGetManifest,
+  invokeGetMicrocodeStatus,
   invokePickFirmwareFile,
   invokeRefreshManifest,
   invokeGetSnapshot,
   invokeProbeHardware,
   invokeResetSession,
+  invokeSampleAllCoreTurbo,
   invokeSetFidOverride,
   invokeSetFlashMode,
+  invokeSetMicrocodeBypass,
   isNativeTauriRuntime,
 } from './services/tauriBridge';
-import type { FlasherSnapshot, GateError, Manifest, RuntimeEnvStatus } from './types/session';
+import type {
+  FlasherSnapshot,
+  GateError,
+  Manifest,
+  MicrocodeStatus,
+  RuntimeEnvStatus,
+  TurboSampleResult,
+} from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 
@@ -40,6 +50,27 @@ const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
   blue: 'bg-blue-100 text-blue-800',
   amber: 'bg-amber-100 text-amber-800',
   slate: 'bg-slate-200 text-slate-700',
+};
+
+const MC_PANEL_STYLE: Record<string, string> = {
+  ok: 'border-emerald-200 bg-emerald-50/60',
+  warn: 'border-amber-200 bg-amber-50/70',
+  error: 'border-red-200 bg-red-50/70',
+  info: 'border-slate-200 bg-slate-50',
+};
+
+const MC_PILL_STYLE: Record<string, string> = {
+  ok: 'bg-emerald-100 text-emerald-800',
+  warn: 'bg-amber-100 text-amber-800',
+  error: 'bg-red-100 text-red-800',
+  info: 'bg-slate-200 text-slate-700',
+};
+
+const DLL_STATE_LABEL: Record<string, string> = {
+  BYPASSED_SIGNED: '已启用安全旁路（微软签名占位）',
+  STOCK_INTEL: '原厂 Intel 微码文件',
+  MISSING_DANGER: '高危：微码 DLL 缺失',
+  UNKNOWN: '未知',
 };
 
 function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
@@ -78,6 +109,8 @@ export default function App() {
   const [manifestFilter, setManifestFilter] = useState('');
   const [onlySameFid, setOnlySameFid] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState('');
+  const [microcode, setMicrocode] = useState<MicrocodeStatus | null>(null);
+  const [turboSample, setTurboSample] = useState<TurboSampleResult | null>(null);
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
@@ -101,6 +134,7 @@ export default function App() {
         setSnap(await invokeGetSnapshot());
         setEnv(await invokeCheckRuntimeEnv());
         setManifest(await invokeGetManifest());
+        setMicrocode(await invokeGetMicrocodeStatus());
       } catch (e) {
         setError(asGateError(e));
       }
@@ -126,6 +160,47 @@ export default function App() {
     setError(null);
     try {
       setManifest(await invokeRefreshManifest(DEFAULT_MANIFEST_URL));
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleProbeHardware = async () => {
+    await run('正在只读硬件体检…', invokeProbeHardware);
+    try {
+      setMicrocode(await invokeGetMicrocodeStatus());
+    } catch {
+      // ignore secondary probe error
+    }
+  };
+
+  const handleMicrocodeAction = async (action: 'enable' | 'restore' | 'repair') => {
+    const label =
+      action === 'enable'
+        ? '正在写入微软签名微码旁路…'
+        : action === 'repair'
+          ? '正在修复缺失的微码 DLL…'
+          : '正在还原原厂 Intel 微码…';
+    setBusy(label);
+    setError(null);
+    try {
+      setMicrocode(await invokeSetMicrocodeBypass(action));
+      setSnap(await invokeGetSnapshot());
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSampleTurbo = async () => {
+    setBusy('正在执行 2 秒全核满载测频…');
+    setError(null);
+    try {
+      setTurboSample(await invokeSampleAllCoreTurbo());
+      setSnap(await invokeGetSnapshot());
     } catch (e) {
       setError(asGateError(e));
     } finally {
@@ -189,7 +264,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={!!busy}
-                  onClick={() => run('正在只读硬件体检…', invokeProbeHardware)}
+                  onClick={handleProbeHardware}
                   className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
                   <RefreshCw className="h-3.5 w-3.5" /> 重新体检
@@ -207,6 +282,91 @@ export default function App() {
                   <div><div className="text-slate-500">体检时间</div><div>{probe.probedAt}</div></div>
                 </div>
               ) : <p className="mt-2 text-xs text-slate-500">尚未体检。点击右上角按钮开始（只读）。</p>}
+              {microcode && (
+                <div className={'mt-3 rounded-md border p-3 text-xs ' + (MC_PANEL_STYLE[microcode.verdictLevel] ?? MC_PANEL_STYLE.info)}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Cpu className="h-4 w-4 text-slate-700" />
+                        <span className="font-semibold text-slate-900">微码与鸡血状态自检</span>
+                        <span className={'rounded px-2 py-0.5 text-[11px] font-medium ' + (MC_PILL_STYLE[microcode.verdictLevel] ?? MC_PILL_STYLE.info)}>
+                          {microcode.verdictTitle}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-700">
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
+                          CPUID {microcode.cpuidSignature ?? '未知'}
+                        </span>
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
+                          BIOS 微码 {microcode.biosMicrocodeRev ?? '未知'}
+                        </span>
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
+                          系统实时微码 {microcode.liveMicrocodeRev ?? '未知'}
+                        </span>
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
+                          DLL：{DLL_STATE_LABEL[microcode.dllState] ?? microcode.dllState}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">{microcode.verdictDetail}</p>
+                      {microcode.needsReboot && (
+                        <p className="font-medium text-amber-800">提示：系统微码策略变更需重启 Windows 后生效。</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {microcode.dllState === 'MISSING_DANGER' ? (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => handleMicrocodeAction('repair')}
+                          className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          修复缺失微码 DLL
+                        </button>
+                      ) : microcode.dllState === 'BYPASSED_SIGNED' ? (
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => handleMicrocodeAction('restore')}
+                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          还原原厂 Intel 微码
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!!busy || microcode.cpuArchKind === 'BROADWELL_EP_V4'}
+                          title={microcode.cpuArchKind === 'BROADWELL_EP_V4' ? 'E5 v4 不适用 0x306F2 鸡血微码旁路' : '使用微软签名 mcupdate_AuthenticAMD.dll 原位安全替换'}
+                          onClick={() => handleMicrocodeAction('enable')}
+                          className={
+                            'rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50 ' +
+                            (microcode.recommendedAction === 'ENABLE_BYPASS'
+                              ? 'bg-amber-600 text-white hover:bg-amber-700'
+                              : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50')
+                          }
+                        >
+                          启用微码安全旁路
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={handleSampleTurbo}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                      >
+                        <Gauge className="h-3.5 w-3.5" /> 测全核睿频 (2s)
+                      </button>
+                    </div>
+                  </div>
+                  {turboSample && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[11px]">
+                      <span className={turboSample.likelyUnlocked ? 'font-medium text-emerald-800' : 'font-medium text-slate-700'}>
+                        {turboSample.summary}
+                      </span>
+                      <span className="font-mono text-slate-400">实测于 {turboSample.sampledAt}</span>
+                    </div>
+                  )}
+                </div>
+              )}
               {probe?.rawFptOutput && (
                 <details className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
                   <summary className="cursor-pointer font-medium text-slate-700">查看 FPTW64 原始输出</summary>

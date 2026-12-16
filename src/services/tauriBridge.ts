@@ -3,7 +3,9 @@ import type {
   FlasherSnapshot,
   GateError,
   Manifest,
+  MicrocodeStatus,
   RuntimeEnvStatus,
+  TurboSampleResult,
 } from '../types/session';
 
 interface TauriGlobal {
@@ -77,6 +79,20 @@ export async function invokeCheckRuntimeEnv(): Promise<RuntimeEnvStatus> {
 
 export async function invokeToggleWin11Mcupdate(disable: boolean): Promise<string> {
   return requireInvoke()<string>('toggle_win11_mcupdate', { disable });
+}
+
+export async function invokeGetMicrocodeStatus(): Promise<MicrocodeStatus> {
+  return requireInvoke()<MicrocodeStatus>('get_microcode_status');
+}
+
+export async function invokeSetMicrocodeBypass(
+  action: 'enable' | 'restore' | 'repair'
+): Promise<MicrocodeStatus> {
+  return requireInvoke()<MicrocodeStatus>('set_microcode_bypass', { action });
+}
+
+export async function invokeSampleAllCoreTurbo(): Promise<TurboSampleResult> {
+  return requireInvoke()<TurboSampleResult>('sample_all_core_turbo');
 }
 
 export function asGateError(err: unknown): GateError {

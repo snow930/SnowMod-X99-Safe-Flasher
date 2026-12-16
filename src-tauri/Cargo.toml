@@ -1,6 +1,6 @@
 [package]
 name = "snowmod-x99-helper"
-version = "0.2.4"
+version = "0.2.5"
 description = "SnowMod X99 安全助手 — 不可绕过的 BIOS 体检、$FID 锁定与安全刷写护栏"
 authors = ["SnowMod Community"]
 edition = "2021"
