@@ -31,7 +31,8 @@ pub fn already_running() -> bool {
 
 /// Tauri's default WebView2 user data directory on Windows (app_local_data_dir).
 pub fn webview_data_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("com.snowmod.x99helper"))
+    std::env::var_os("LOCALAPPDATA")
+        .map(|p| std::path::PathBuf::from(p).join("com.snowmod.x99helper"))
 }
 
 /// Rename a (possibly corrupted) WebView2 data directory out of the way.
@@ -49,12 +50,23 @@ pub fn quarantine_webview_data_dir() -> Option<std::path::PathBuf> {
 }
 
 pub fn write_startup_log(line: &str) {
-    let Some(appdata) = std::env::var_os("LOCALAPPDATA") else { return; };
+    let Some(appdata) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(appdata).join("SnowMod");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("startup.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         use std::io::Write;
-        let _ = writeln!(f, "{} {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line);
+        let _ = writeln!(
+            f,
+            "{} {}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            line
+        );
     }
 }

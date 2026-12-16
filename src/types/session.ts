@@ -65,6 +65,9 @@ export interface FlasherSnapshot {
   backup: BackupProofView | null;
   flashMode: 'BIOS_ONLY' | 'FULL' | string;
   meLocked: boolean;
+  fidMatched: boolean;
+  fidOverrideAcknowledged: boolean;
+  unlockToken: string | null;
   gates: GateView[];
   armed: boolean;
   canFlash: boolean;

@@ -18,8 +18,13 @@ fn show_fatal_error(message: &str) {
         ) -> i32;
     }
     let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-    let caption: Vec<u16> = "SnowMod X99 安全助手".encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x10); }
+    let caption: Vec<u16> = "SnowMod X99 安全助手"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x10);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -45,6 +50,7 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::inspect_rom_file,
             guardrails::bind_artifact,
             guardrails::set_flash_mode,
+            guardrails::set_fid_override,
             guardrails::backup_original_bios,
             guardrails::arm_flash,
             guardrails::execute_guarded_flash,
@@ -63,11 +69,12 @@ fn run_once(panic_slot: &Arc<Mutex<String>>) -> Result<(), String> {
                 app.run(|_app_handle, _event| {});
             }));
             if result.is_err() {
-                let msg = panic_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Err(if msg.is_empty() { "WebView2 初始化失败".to_string() } else { msg })
+                let msg = panic_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                Err(if msg.is_empty() {
+                    "WebView2 初始化失败".to_string()
+                } else {
+                    msg
+                })
             } else {
                 Ok(())
             }
@@ -92,7 +99,9 @@ pub fn run() {
     let panic_message_clone = Arc::clone(&panic_message);
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        *panic_message_clone.lock().unwrap_or_else(|e| e.into_inner()) = format!("{info}");
+        *panic_message_clone
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = format!("{info}");
         eprintln!("{info}");
     }));
 
@@ -112,14 +121,21 @@ pub fn run() {
             "quarantined WebView2 data dir -> {}",
             backup.display()
         ));
-        panic_message.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        panic_message
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         match run_once(&panic_message) {
             Ok(()) => {
                 std::panic::set_hook(previous_hook);
                 return;
             }
             Err(e) => {
-                last_err = format!("{}\n\n已把旧的 WebView2 数据目录备份到：{}", e, backup.display());
+                last_err = format!(
+                    "{}\n\n已把旧的 WebView2 数据目录备份到：{}",
+                    e,
+                    backup.display()
+                );
             }
         }
     }

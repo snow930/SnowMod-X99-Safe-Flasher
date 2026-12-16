@@ -72,6 +72,15 @@ fn new_command(exe: &Path) -> Command {
     c
 }
 
+/// Intel FPTW64.exe resolves `fparts.txt` and companion DLLs from its current working directory.
+fn new_fpt_command(fpt_path: &Path) -> Command {
+    let mut c = new_command(fpt_path);
+    if let Some(parent) = fpt_path.parent() {
+        c.current_dir(parent);
+    }
+    c
+}
+
 /// Runs a child process with a hard timeout. `Command::output()` alone would wait forever.
 fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -357,7 +366,8 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
     let mut fid_offset_hex: Option<String> = None;
 
     if fpt_path.exists() {
-        let mut cmd = new_command(&fpt_path);
+        spi_chip = "FPTW64 已运行，但未解析到芯片型号（展开下方原始输出查看）".to_string();
+        let mut cmd = new_fpt_command(&fpt_path);
         cmd.arg("-I");
         match run_with_timeout(cmd, FPT_TIMEOUT) {
             Ok(out) => {
@@ -369,42 +379,97 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
                 .trim()
                 .to_string();
                 for line in raw_fpt_output.lines() {
-                    let lower = line.to_lowercase();
-                    if lower.contains("flash device")
+                    let trimmed = line.trim();
+                    let lower = trimmed.to_lowercase();
+                    if lower.contains("---") || lower.contains("flash devices found") {
+                        continue;
+                    }
+                    if (lower.contains("id:0x") && lower.contains("size:"))
+                        || lower.contains("flash device")
                         || lower.contains("w25q")
                         || lower.contains("mx25")
                         || lower.contains("gd25")
+                        || lower.contains("en25")
+                        || lower.contains("xm25")
+                        || lower.contains("fm25")
+                        || lower.contains("by25")
+                        || lower.contains("s25fl")
+                        || lower.contains("at25")
+                        || lower.contains("p25q")
                     {
-                        spi_chip = line.trim().to_string();
+                        spi_chip = trimmed.to_string();
                     }
-                    if lower.contains("me version") || lower.contains("fw version") {
-                        me_version = line.trim().to_string();
+                    if (lower.contains("fw version") || lower.contains("me version"))
+                        && !lower.contains("code versions")
+                    {
+                        me_version = trimmed.to_string();
                     }
                 }
                 let lower_all = raw_fpt_output.to_lowercase();
-                if lower_all.contains("error 280") || lower_all.contains("protected range") {
+                if lower_all.contains("error 284") {
+                    me_status = "UNKNOWN".to_string();
+                    spi_chip = "需要以管理员身份运行（Error 284）".to_string();
+                } else if lower_all.contains("error 280")
+                    || lower_all.contains("protected range")
+                    || lower_all.contains("error 26")
+                {
                     me_status = "FD_LOCKED".to_string();
-                } else if lower_all.contains("me version") {
+                } else if out.status.success()
+                    && (lower_all.contains("fpt operation passed")
+                        || lower_all.contains("fw version")
+                        || lower_all.contains("me version")
+                        || lower_all.contains("me code versions"))
+                {
                     me_status = "UNLOCKED".to_string();
                 }
+
+                if !out.status.success() && !lower_all.contains("error 284") {
+                    let err_line = raw_fpt_output
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| l.to_lowercase().contains("error"));
+                    spi_chip = match err_line {
+                        Some(msg) => format!("FPTW64 读取失败：{}", msg),
+                        None => "FPTW64 读取失败（展开下方原始输出查看）".to_string(),
+                    };
+                }
             }
-            Err(e) => raw_fpt_output = format!("FPT -I 读取失败: {}", e),
+            Err(e) => {
+                raw_fpt_output = format!("FPT -I 读取失败: {}", e);
+                spi_chip = format!("FPTW64 启动失败：{}", e);
+            }
         }
 
         // Read the flash (read-only) to get the real $FID. SMBIOS does not carry it.
         let probe_dir = data_root().join("probe");
         let _ = fs::create_dir_all(&probe_dir);
         let dump = probe_dir.join("fid_probe.bin");
-        let mut c2 = new_command(&fpt_path);
+        let _ = fs::remove_file(&dump);
+        let mut c2 = new_fpt_command(&fpt_path);
         c2.arg("-D").arg(&dump).arg("-BIOS");
-        if let Ok(out) = run_with_timeout(c2, FPT_TIMEOUT) {
-            if out.status.success() {
-                if let Ok(bytes) = fs::read(&dump) {
-                    if let Some((f, off)) = extract_ami_fid(&bytes) {
-                        fid = Some(f);
-                        fid_offset_hex = Some(off);
+        match run_with_timeout(c2, FPT_TIMEOUT) {
+            Ok(out) => {
+                if out.status.success() && dump.exists() {
+                    if let Ok(bytes) = fs::read(&dump) {
+                        if let Some((f, off)) = extract_ami_fid(&bytes) {
+                            fid = Some(f);
+                            fid_offset_hex = Some(off);
+                        } else {
+                            raw_fpt_output.push_str("\n[FID 探测] -D 成功但未检出唯一 $FID");
+                        }
                     }
+                } else {
+                    let s_out = String::from_utf8_lossy(&out.stdout);
+                    let s_err = String::from_utf8_lossy(&out.stderr);
+                    raw_fpt_output.push_str(&format!(
+                        "\n[FID 探测 -D -BIOS 失败]\n{}\n{}",
+                        s_out.trim(),
+                        s_err.trim()
+                    ));
                 }
+            }
+            Err(e) => {
+                raw_fpt_output.push_str(&format!("\n[FID 探测 -D -BIOS 执行异常] {}", e));
             }
         }
         let _ = fs::remove_file(&dump);
@@ -435,6 +500,7 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
     s.probe = Some(probe);
     s.artifact = None;
     s.backup = None;
+    s.fid_override_acknowledged = false;
     s.armed = false;
     s.flash = None;
     s.push_event(
@@ -455,6 +521,7 @@ pub fn bind_artifact(state: State<'_, AppState>, path: String) -> Result<Snapsho
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.artifact = Some(view.clone());
     s.backup = None;
+    s.fid_override_acknowledged = false;
     s.armed = false;
     s.flash = None;
     s.push_event(
@@ -490,23 +557,26 @@ pub async fn backup_original_bios(
 ) -> Result<Snapshot, GateError> {
     let (fid, fid_prefix) = {
         let s = state.session.lock().unwrap_or_else(|e| e.into_inner());
-        let fid = s
+        let probe = s
             .probe
             .as_ref()
-            .and_then(|p| p.fid.clone())
-            .filter(|f| !f.is_empty())
-            .ok_or_else(|| {
-                GateError::new(
-                    "fid_unavailable",
-                    "尚未从 SPI 读到主板 $FID，请先完成只读硬件体检",
-                )
-            })?;
-        let safe: String = fid
+            .ok_or_else(|| GateError::new("no_probe", "请先完成只读硬件体检"))?;
+        let raw_fid = probe.fid.clone().unwrap_or_default();
+        let prefix_src = if !raw_fid.is_empty() {
+            raw_fid.clone()
+        } else {
+            probe.board_model.clone()
+        };
+        let safe: String = prefix_src
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect();
         (
-            fid,
+            if raw_fid.is_empty() {
+                "UNKNOWN".to_string()
+            } else {
+                raw_fid
+            },
             if safe.is_empty() {
                 "X99".to_string()
             } else {
@@ -530,24 +600,40 @@ pub async fn backup_original_bios(
     let dump_a = bak_dir.join(format!("{}_orig_{}.bin", fid_prefix, stamp));
     let dump_b = bak_dir.join(format!("{}_orig_{}_verify.bin", fid_prefix, stamp));
 
-    let mut ca = new_command(&fpt_path);
+    let mut ca = new_fpt_command(&fpt_path);
     ca.arg("-D").arg(&dump_a).arg("-BIOS");
     let out_a = run_with_timeout(ca, FPT_TIMEOUT)
         .map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
     if !out_a.status.success() || !dump_a.exists() {
-        return Err(GateError::new(
+        let detail = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out_a.stdout).trim(),
+            String::from_utf8_lossy(&out_a.stderr).trim()
+        )
+        .trim()
+        .to_string();
+        return Err(GateError::with_detail(
             "backup_failed",
             "FPTW64 读取原厂备份失败（请确认以管理员权限运行）",
+            detail,
         ));
     }
-    let mut cb = new_command(&fpt_path);
+    let mut cb = new_fpt_command(&fpt_path);
     cb.arg("-D").arg(&dump_b).arg("-BIOS");
     let out_b = run_with_timeout(cb, FPT_TIMEOUT)
         .map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
     if !out_b.status.success() || !dump_b.exists() {
-        return Err(GateError::new(
+        let detail = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out_b.stdout).trim(),
+            String::from_utf8_lossy(&out_b.stderr).trim()
+        )
+        .trim()
+        .to_string();
+        return Err(GateError::with_detail(
             "backup_failed",
             "第 2 次回读校验未能生成镜像文件，请重试",
+            detail,
         ));
     }
 
@@ -569,10 +655,14 @@ pub async fn backup_original_bios(
 
     let mut restore_bat_path: Option<String> = None;
     if generate_restore_bat {
+        let fpt_dir_str = fpt_path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".to_string());
         let bat_file = bak_dir.join(format!("restore_{}_orig.bat", fid_prefix));
         let bat_content = format!(
-            "@echo off\r\nchcp 65001 >nul\r\nset \"FPT=%~dp0..\\bin\\FPTW64.exe\"\r\necho SnowMod X99 原厂 BIOS 紧急回滚脚本\r\necho 备份文件: {}\r\necho SHA-256:  {}\r\npause\r\n\"%FPT%\" -F \"{}\" -BIOS\r\npause\r\n",
-            dump_a.display(), hash_a, dump_a.display()
+            "@echo off\r\nchcp 65001 >nul\r\necho SnowMod X99 原厂 BIOS 紧急回滚脚本\r\necho 备份文件: {}\r\necho SHA-256:  {}\r\npause\r\npushd \"{}\"\r\nFPTW64.exe -F \"{}\" -BIOS\r\npopd\r\npause\r\n",
+            dump_a.display(), hash_a, fpt_dir_str, dump_a.display()
         );
         if fs::write(&bat_file, bat_content).is_ok() {
             restore_bat_path = Some(bat_file.display().to_string());
@@ -600,6 +690,25 @@ pub async fn backup_original_bios(
 }
 
 #[tauri::command]
+pub fn set_fid_override(
+    state: State<'_, AppState>,
+    acknowledged: bool,
+) -> Result<Snapshot, GateError> {
+    let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    s.fid_override_acknowledged = acknowledged;
+    s.armed = false;
+    s.push_event(
+        "INFO",
+        if acknowledged {
+            "用户已确认跨 $FID 版本刷写（已核对 PCB 丝印）"
+        } else {
+            "已取消跨 $FID 版本刷写确认"
+        },
+    );
+    Ok(s.snapshot())
+}
+
+#[tauri::command]
 pub fn arm_flash(
     state: State<'_, AppState>,
     typed_fid: String,
@@ -614,15 +723,13 @@ pub fn arm_flash(
             bad.detail.clone(),
         ));
     }
-    let probe_fid = s
-        .probe
-        .as_ref()
-        .and_then(|p| p.fid.clone())
-        .unwrap_or_default();
-    if !typed_fid.trim().eq_ignore_ascii_case(&probe_fid) {
-        return Err(GateError::new(
+    let expected = crate::session::expected_unlock_token(&s)
+        .ok_or_else(|| GateError::new("gate_blocked", "尚未通过 $FID 核验护栏"))?;
+    if !typed_fid.trim().eq_ignore_ascii_case(&expected) {
+        return Err(GateError::with_detail(
             "fid_typed_mismatch",
-            "输入的 $FID 与主板 $FID 不一致",
+            "输入的确认码不一致",
+            format!("请输入 {}", expected),
         ));
     }
     if !power_confirmed {
@@ -632,7 +739,10 @@ pub fn arm_flash(
         ));
     }
     s.armed = true;
-    s.push_event("INFO", "用户已输入 $FID 确认，刷写已解锁（armed）");
+    s.push_event(
+        "INFO",
+        format!("用户已输入确认码 {}，刷写已解锁（armed）", expected),
+    );
     Ok(s.snapshot())
 }
 
@@ -693,7 +803,7 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
         ));
     }
 
-    let mut cmd = new_command(&fpt_path);
+    let mut cmd = new_fpt_command(&fpt_path);
     cmd.arg("-F").arg(&artifact.path);
     let mut command_line = format!("{} -F \"{}\"", fpt_path.display(), artifact.path);
     if s.flash_mode != "FULL" {
@@ -721,7 +831,7 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
             "verify_{}.bin",
             Local::now().format("%Y%m%d_%H%M%S")
         ));
-        let mut vc = new_command(&fpt_path);
+        let mut vc = new_fpt_command(&fpt_path);
         vc.arg("-D").arg(&vpath);
         if s.flash_mode != "FULL" {
             vc.arg("-BIOS");
@@ -922,6 +1032,7 @@ pub async fn download_manifest_variant(
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.artifact = Some(view.clone());
     s.backup = None;
+    s.fid_override_acknowledged = false;
     s.armed = false;
     s.flash = None;
     s.push_event(

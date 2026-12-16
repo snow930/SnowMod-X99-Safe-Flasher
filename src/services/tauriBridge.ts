@@ -47,6 +47,10 @@ export async function invokeSetFlashMode(mode: 'BIOS_ONLY' | 'FULL'): Promise<Fl
   return requireInvoke()<FlasherSnapshot>('set_flash_mode', { mode });
 }
 
+export async function invokeSetFidOverride(acknowledged: boolean): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('set_fid_override', { acknowledged });
+}
+
 export async function invokeBackupOriginalBios(generateRestoreBat: boolean): Promise<FlasherSnapshot> {
   return requireInvoke()<FlasherSnapshot>('backup_original_bios', { generateRestoreBat });
 }

@@ -88,6 +88,9 @@ pub struct Snapshot {
     pub backup: Option<BackupProofView>,
     pub flash_mode: String,
     pub me_locked: bool,
+    pub fid_matched: bool,
+    pub fid_override_acknowledged: bool,
+    pub unlock_token: Option<String>,
     pub gates: Vec<GateView>,
     pub armed: bool,
     pub can_flash: bool,
@@ -127,6 +130,7 @@ pub struct Session {
     pub artifact: Option<ArtifactView>,
     pub backup: Option<BackupProofView>,
     pub flash_mode: String,
+    pub fid_override_acknowledged: bool,
     pub armed: bool,
     pub flash: Option<FlashOutcomeView>,
     pub events: Vec<EventView>,
@@ -145,6 +149,7 @@ impl Session {
             artifact: None,
             backup: None,
             flash_mode: "BIOS_ONLY".to_string(),
+            fid_override_acknowledged: false,
             armed: false,
             flash: None,
             events: Vec::new(),
@@ -198,7 +203,7 @@ impl Session {
         } else if self.armed {
             "确认无误后执行安全刷写"
         } else if self.backup.is_some() {
-            "输入主板 $FID 并确认供电后解锁刷写"
+            "输入确认码并确认供电后解锁刷写"
         } else if self.artifact.is_some() {
             "执行原厂备份并双向校验"
         } else if self.probe.is_some() {
@@ -213,6 +218,9 @@ impl Session {
             backup: self.backup.clone(),
             flash_mode: self.flash_mode.clone(),
             me_locked: self.me_locked(),
+            fid_matched: fid_exact_match(self),
+            fid_override_acknowledged: self.fid_override_acknowledged,
+            unlock_token: expected_unlock_token(self),
             gates,
             armed: self.armed,
             can_flash,
@@ -223,26 +231,74 @@ impl Session {
     }
 }
 
+/// Returns true iff both motherboard $FID and firmware $FID are present and equal (case-insensitive).
+pub fn fid_exact_match(s: &Session) -> bool {
+    match (&s.probe, &s.artifact) {
+        (Some(p), Some(a)) => match (&p.fid, &a.detected_fid) {
+            (Some(pf), Some(af)) if !pf.is_empty() && !af.is_empty() => pf.eq_ignore_ascii_case(af),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Computes the confirmation token required by `arm_flash`, or None if $FID gate is not satisfied.
+pub fn expected_unlock_token(s: &Session) -> Option<String> {
+    let artifact = s.artifact.as_ref()?;
+    if fid_exact_match(s) {
+        return s.probe.as_ref().and_then(|p| p.fid.clone());
+    }
+    if s.fid_override_acknowledged {
+        return artifact
+            .detected_fid
+            .clone()
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                s.probe
+                    .as_ref()
+                    .and_then(|p| p.fid.clone())
+                    .filter(|v| !v.is_empty())
+            })
+            .or_else(|| Some("CONFIRM".to_string()));
+    }
+    None
+}
+
 /// Pure gate evaluator. No I/O, no parameters from the frontend.
 pub fn build_gates(s: &Session) -> Vec<GateView> {
     let probe_ok = s.probe.is_some();
-    let time_ok = s
+    let fid_matched = fid_exact_match(s);
+    let fid_ok = s.artifact.is_some() && (fid_matched || s.fid_override_acknowledged);
+    let pf_label = s
         .probe
         .as_ref()
         .and_then(|p| p.fid.as_deref())
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
-    let fid_pair = match (&s.probe, &s.artifact) {
-        (Some(p), Some(a)) => match (&p.fid, &a.detected_fid) {
-            (Some(pf), Some(af)) => Some((pf.clone(), af.clone())),
-            _ => None,
-        },
-        _ => None,
-    };
-    let fid_ok = fid_pair
+        .filter(|v| !v.is_empty())
+        .unwrap_or("未读到");
+    let af_label = s
+        .artifact
         .as_ref()
-        .map(|(a, b)| a.eq_ignore_ascii_case(b))
-        .unwrap_or(false);
+        .and_then(|a| a.detected_fid.as_deref())
+        .filter(|v| !v.is_empty())
+        .unwrap_or("未检出");
+    let fid_detail = if s.artifact.is_none() {
+        "尚未选择或绑定待刷固件".to_string()
+    } else if fid_matched {
+        format!(
+            "主板 {} = 固件 {}（仍请核对 PCB 丝印，防同 $FID 兄弟板混刷）",
+            pf_label, af_label
+        )
+    } else if s.fid_override_acknowledged {
+        format!(
+            "已人工确认跨 $FID 刷写（主板 {} → 固件 {}）",
+            pf_label, af_label
+        )
+    } else {
+        format!(
+            "主板 {} ≠ 固件 {}（$FID 随固件版本变化，若已肉眼核对 PCB 丝印一致，请在下方勾选跨版本确认）",
+            pf_label, af_label
+        )
+    };
     let artifact_ok = s
         .artifact
         .as_ref()
@@ -268,15 +324,9 @@ pub fn build_gates(s: &Session) -> Vec<GateView> {
         },
         GateView {
             id: "fid".into(),
-            label: "$FID 指纹匹配".into(),
+            label: "$FID 核验（随固件版本变化）".into(),
             ok: fid_ok,
-            detail: match (&fid_pair, time_ok) {
-                (Some((pf, af)), _) if pf.eq_ignore_ascii_case(af) => {
-                    format!("主板 {} = 固件 {}", pf, af)
-                }
-                (Some((pf, af)), _) => format!("不匹配：主板 {} ≠ 固件 {}", pf, af),
-                _ => "尚未同时取得主板 $FID 与固件 $FID".into(),
-            },
+            detail: fid_detail,
         },
         GateView {
             id: "artifact".into(),
@@ -394,5 +444,39 @@ mod tests {
             .find(|g| g.id == "mode")
             .unwrap();
         assert!(g2.ok);
+    }
+
+    #[test]
+    fn fid_mismatch_passes_when_override_acknowledged() {
+        let mut s = Session::new();
+        s.probe = Some(probe_with_fid("AAA"));
+        s.artifact = Some(artifact_with_fid("BBB"));
+        assert!(!build_gates(&s).iter().find(|g| g.id == "fid").unwrap().ok);
+        assert_eq!(expected_unlock_token(&s), None);
+
+        s.fid_override_acknowledged = true;
+        assert!(build_gates(&s).iter().find(|g| g.id == "fid").unwrap().ok);
+        assert_eq!(expected_unlock_token(&s).as_deref(), Some("BBB"));
+    }
+
+    #[test]
+    fn fid_missing_passes_when_override_acknowledged() {
+        let mut s = Session::new();
+        s.probe = Some(HardwareProbeResult {
+            me_status: "UNLOCKED".to_string(),
+            ..Default::default()
+        });
+        s.artifact = Some(ArtifactView {
+            sha256: "a".repeat(64),
+            size_bytes: 16,
+            is_blank_or_corrupt: false,
+            ..Default::default()
+        });
+        assert!(!build_gates(&s).iter().find(|g| g.id == "fid").unwrap().ok);
+        assert_eq!(expected_unlock_token(&s), None);
+
+        s.fid_override_acknowledged = true;
+        assert!(build_gates(&s).iter().find(|g| g.id == "fid").unwrap().ok);
+        assert_eq!(expected_unlock_token(&s).as_deref(), Some("CONFIRM"));
     }
 }

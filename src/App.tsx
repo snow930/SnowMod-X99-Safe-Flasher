@@ -13,6 +13,7 @@ import {
   invokeGetSnapshot,
   invokeProbeHardware,
   invokeResetSession,
+  invokeSetFidOverride,
   invokeSetFlashMode,
   isNativeTauriRuntime,
 } from './services/tauriBridge';
@@ -66,6 +67,7 @@ export default function App() {
   const [powerConfirmed, setPowerConfirmed] = useState(false);
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [manifestFilter, setManifestFilter] = useState('');
+  const [onlySameFid, setOnlySameFid] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState('');
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
@@ -98,12 +100,16 @@ export default function App() {
 
   const probe = snap?.probe ?? null;
   const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
+  const isSameFid = (bFid: string | null) =>
+    Boolean(probe?.fid && bFid && bFid.toUpperCase() === probe.fid.toUpperCase());
   const manifestPool = manifest
-    ? manifest.boards.filter((b) => !probe?.fid || (b.fid ?? '').toUpperCase() === probe.fid.toUpperCase())
+    ? manifest.boards.filter((b) => !onlySameFid || !probe?.fid || isSameFid(b.fid))
     : [];
-  const visibleBoards = manifestPool.filter(
-    (b) => !manifestFilter || b.name.toLowerCase().includes(manifestFilter.toLowerCase()) || (b.fid ?? '').toUpperCase().includes(manifestFilter.toUpperCase())
-  );
+  const visibleBoards = manifestPool
+    .filter(
+      (b) => !manifestFilter || b.name.toLowerCase().includes(manifestFilter.toLowerCase()) || (b.fid ?? '').toUpperCase().includes(manifestFilter.toUpperCase())
+    )
+    .sort((a, b) => Number(isSameFid(b.fid)) - Number(isSameFid(a.fid)));
   const selectedBoard = manifest?.boards.find((b) => b.id === selectedBoardId) ?? null;
 
   const handleRefreshManifest = async () => {
@@ -189,6 +195,12 @@ export default function App() {
                   <div><div className="text-slate-500">体检时间</div><div>{probe.probedAt}</div></div>
                 </div>
               ) : <p className="mt-2 text-xs text-slate-500">尚未体检。点击右上角按钮开始（只读）。</p>}
+              {probe?.rawFptOutput && (
+                <details className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium text-slate-700">查看 FPTW64 原始输出</summary>
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-slate-600">{probe.rawFptOutput}</pre>
+                </details>
+              )}
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -198,13 +210,23 @@ export default function App() {
                   <span className="font-semibold">在线固件库</span>
                   <span className="text-slate-500">{manifest ? 'manifest v' + manifest.schemaVersion + ' · ' + manifest.boardCount + ' 板型' : '未加载'}</span>
                   <input value={manifestFilter} onChange={(e) => setManifestFilter(e.target.value)} placeholder="筛选板型 / $FID" className="rounded border border-slate-300 px-2 py-1" />
+                  {probe?.fid && (
+                    <label className="flex items-center gap-1 text-slate-600">
+                      <input type="checkbox" checked={onlySameFid} onChange={(e) => setOnlySameFid(e.target.checked)} />
+                      仅看同 $FID
+                    </label>
+                  )}
                   <button type="button" disabled={!!busy} onClick={handleRefreshManifest} className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50">刷新在线清单</button>
                 </div>
                 {manifest && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <select value={selectedBoardId} onChange={(e) => setSelectedBoardId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
                       <option value="">-- 选择匹配板型（{visibleBoards.length}）--</option>
-                      {visibleBoards.map((b) => <option key={b.id} value={b.id}>{b.name} · {b.fid ?? '无FID'}</option>)}
+                      {visibleBoards.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} · {b.fid ?? '无FID'}{isSameFid(b.fid) ? ' · [同 $FID]' : ''}
+                        </option>
+                      ))}
                     </select>
                     {selectedBoard && <span className="text-slate-500">{selectedBoard.status} · {selectedBoard.expectedMemory ?? ''} · {selectedBoard.pcbCheckNote}</span>}
                   </div>
@@ -248,7 +270,7 @@ export default function App() {
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold">03 · 原厂备份（bak/，双向 SHA-256）</h2>
                 <button
-                  type="button" disabled={!!busy || !probe?.fid}
+                  type="button" disabled={!!busy || !probe}
                   onClick={() => run('正在原厂备份与双向校验…', () => invokeBackupOriginalBios(true))}
                   className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >执行原厂备份并双向校验</button>
@@ -260,7 +282,7 @@ export default function App() {
                   <div>{formatBytes(snap.backup.sizeBytes)} · {snap.backup.timestamp}</div>
                   {snap.backup.restoreBatPath && <div>回滚脚本 {snap.backup.restoreBatPath}</div>}
                 </div>
-              ) : <p className="mt-2 text-xs text-slate-500">未执行。要求先完成只读体检并读到 $FID。</p>}
+              ) : <p className="mt-2 text-xs text-slate-500">未执行。请先完成只读硬件体检（读取 SPI 需右键以管理员身份运行）。</p>}
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -275,10 +297,28 @@ export default function App() {
                 <button type="button" disabled={!!busy || snap.meLocked} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('FULL'))}
                   className={'rounded px-2 py-1 ' + (snap.flashMode === 'FULL' ? 'bg-blue-700 text-white' : 'bg-slate-100') + (snap.meLocked ? ' opacity-40' : '')}>FULL{snap.meLocked ? '（ME 锁定时禁用）' : ''}</button>
               </div>
-              {gatesOk && !snap.armed && !snap.flash && (
+              {snap.artifact && !snap.fidMatched && (
+                <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <div className="font-semibold">$FID 随固件版本变化，跨版本 / 跨底包刷写请人工核对</div>
+                  <p className="mt-1 text-amber-800">
+                    当前主板 $FID（{probe?.fid ?? '未读到'}）与待刷固件 $FID（{snap.artifact.detectedFid ?? '未检出'}）不同。
+                    不同版本 BIOS 的 $FID 本身可能不同；请务必肉眼核对主板 PCB 丝印型号、芯片组与内存类型（DDR3/DDR4）与目标固件完全一致。
+                  </p>
+                  <label className="mt-2 flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      disabled={!!busy}
+                      checked={snap.fidOverrideAcknowledged}
+                      onChange={(e) => run('更新跨 $FID 确认状态…', () => invokeSetFidOverride(e.target.checked))}
+                    />
+                    我已肉眼核对主板 PCB 丝印与硬件规格一致，确认跨 $FID 版本刷写
+                  </label>
+                </div>
+              )}
+              {gatesOk && !snap.armed && !snap.flash && snap.unlockToken && (
                 <div className="mt-3 space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs">
-                  <div>输入当前主板 $FID <span className="font-mono font-semibold">{probe?.fid}</span> 解锁：</div>
-                  <input value={typedFid} onChange={(e) => setTypedFid(e.target.value)} placeholder={probe?.fid ?? ''} className="w-60 rounded border border-slate-300 px-2 py-1 font-mono" />
+                  <div>输入确认码 <span className="font-mono font-semibold">{snap.unlockToken}</span> 解锁：</div>
+                  <input value={typedFid} onChange={(e) => setTypedFid(e.target.value)} placeholder={snap.unlockToken} className="w-60 rounded border border-slate-300 px-2 py-1 font-mono" />
                   <label className="flex items-center gap-2"><input type="checkbox" checked={powerConfirmed} onChange={(e) => setPowerConfirmed(e.target.checked)} />我已确认供电稳定并退出硬件监控软件</label>
                   <button type="button" disabled={!!busy || !typedFid || !powerConfirmed}
                     onClick={() => run('正在解锁刷写…', () => invokeArmFlash(typedFid, powerConfirmed))}
