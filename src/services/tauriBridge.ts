@@ -43,6 +43,10 @@ export async function invokeBindArtifact(path: string): Promise<FlasherSnapshot>
   return requireInvoke()<FlasherSnapshot>('bind_artifact', { path });
 }
 
+export async function invokePickFirmwareFile(): Promise<string | null> {
+  return requireInvoke()<string | null>('pick_firmware_file');
+}
+
 export async function invokeSetFlashMode(mode: 'BIOS_ONLY' | 'FULL'): Promise<FlasherSnapshot> {
   return requireInvoke()<FlasherSnapshot>('set_flash_mode', { mode });
 }

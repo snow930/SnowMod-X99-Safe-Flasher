@@ -1045,3 +1045,156 @@ pub async fn download_manifest_variant(
     );
     Ok(s.snapshot())
 }
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: *mut core::ffi::c_void,
+    h_instance: *mut core::ffi::c_void,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: *const core::ffi::c_void,
+    lp_template_name: *const u16,
+    pv_reserved: *mut core::ffi::c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[cfg(target_os = "windows")]
+fn open_firmware_file_dialog(hwnd_owner: isize) -> Result<Option<String>, String> {
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+        fn CommDlgExtendedError() -> u32;
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let filter: Vec<u16> =
+        "BIOS 固件 (*.bin;*.rom;*.cap;*.fd)\0*.bin;*.rom;*.cap;*.fd\0所有文件 (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title: Vec<u16> = "请选择本地 BIOS 固件文件\0".encode_utf16().collect();
+    let mut file_buf: Vec<u16> = vec![0u16; 32768];
+
+    unsafe {
+        let hr = CoInitializeEx(
+            std::ptr::null_mut(),
+            COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+        );
+        let should_uninit = hr == 0 || hr == 1;
+
+        let mut ofn = OpenFileNameW {
+            l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+            hwnd_owner: hwnd_owner as *mut core::ffi::c_void,
+            h_instance: std::ptr::null_mut(),
+            lpstr_filter: filter.as_ptr(),
+            lpstr_custom_filter: std::ptr::null_mut(),
+            n_max_cust_filter: 0,
+            n_filter_index: 1,
+            lpstr_file: file_buf.as_mut_ptr(),
+            n_max_file: file_buf.len() as u32,
+            lpstr_file_title: std::ptr::null_mut(),
+            n_max_file_title: 0,
+            lpstr_initial_dir: std::ptr::null(),
+            lpstr_title: title.as_ptr(),
+            flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            n_file_offset: 0,
+            n_file_extension: 0,
+            lpstr_def_ext: std::ptr::null(),
+            l_cust_data: 0,
+            lpfn_hook: std::ptr::null(),
+            lp_template_name: std::ptr::null(),
+            pv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            flags_ex: 0,
+        };
+
+        let ok = GetOpenFileNameW(&mut ofn);
+        let result = if ok != 0 {
+            let end = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            let selected = String::from_utf16_lossy(&file_buf[..end]);
+            if selected.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(selected))
+            }
+        } else {
+            let err = CommDlgExtendedError();
+            if err == 0 {
+                Ok(None)
+            } else {
+                Err(format!("CommDlgExtendedError=0x{:04X}", err))
+            }
+        };
+
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_firmware_file_dialog(_hwnd_owner: isize) -> Result<Option<String>, String> {
+    Err("仅支持在 Windows 上弹出原生文件选择框".to_string())
+}
+
+#[tauri::command]
+pub async fn pick_firmware_file(window: tauri::WebviewWindow) -> Result<Option<String>, GateError> {
+    #[cfg(target_os = "windows")]
+    let hwnd_owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(target_os = "windows"))]
+    let hwnd_owner = {
+        let _ = window;
+        0isize
+    };
+
+    tauri::async_runtime::spawn_blocking(move || open_firmware_file_dialog(hwnd_owner))
+        .await
+        .map_err(|e| {
+            GateError::with_detail(
+                "file_dialog_failed",
+                "打开本地文件选择框失败",
+                e.to_string(),
+            )
+        })?
+        .map_err(|e| GateError::with_detail("file_dialog_failed", "打开本地文件选择框失败", e))
+}
+
+#[cfg(all(test, target_os = "windows", target_pointer_width = "64"))]
+mod tests {
+    use super::OpenFileNameW;
+
+    #[test]
+    fn open_file_name_w_win64_size_matches_sdk() {
+        assert_eq!(std::mem::size_of::<OpenFileNameW>(), 152);
+    }
+}

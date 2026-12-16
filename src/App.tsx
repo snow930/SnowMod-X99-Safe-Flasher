@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FolderOpen, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import {
   asGateError,
   invokeArmFlash,
@@ -9,6 +9,7 @@ import {
   invokeDownloadVariant,
   invokeExecuteGuardedFlash,
   invokeGetManifest,
+  invokePickFirmwareFile,
   invokeRefreshManifest,
   invokeGetSnapshot,
   invokeProbeHardware,
@@ -19,6 +20,7 @@ import {
 } from './services/tauriBridge';
 import type { FlasherSnapshot, GateError, Manifest, RuntimeEnvStatus } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
+import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 
 const STAGE_LABEL: Record<string, string> = {
   new: '未开始 · 先做只读硬件体检',
@@ -32,6 +34,13 @@ const STAGE_LABEL: Record<string, string> = {
 
 const STEP_NAMES = ['01 只读体检', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
 const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/manifest.json';
+
+const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
+  emerald: 'bg-emerald-100 text-emerald-800',
+  blue: 'bg-blue-100 text-blue-800',
+  amber: 'bg-amber-100 text-amber-800',
+  slate: 'bg-slate-200 text-slate-700',
+};
 
 function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
   if (!snap) return false;
@@ -124,13 +133,16 @@ export default function App() {
     }
   };
 
-  const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    const p = (f as File & { path?: string }).path;
-    if (p) setFwPath(p);
-    else setError({ code: 'path_unavailable', message: '此环境拿不到本地文件路径，请把 .bin 的完整路径填到下方输入框。' });
-    e.target.value = '';
+  const handlePickLocalFile = async () => {
+    setError(null);
+    try {
+      const picked = await invokePickFirmwareFile();
+      if (!picked) return;
+      setFwPath(picked);
+      await run('正在校验固件并绑定…', () => invokeBindArtifact(picked));
+    } catch (e) {
+      setError(asGateError(e));
+    }
   };
 
   return (
@@ -232,23 +244,57 @@ export default function App() {
                   </div>
                 )}
                 {selectedBoard && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {selectedBoard.variants.map((v) => (
-                      <button key={v.name} type="button" disabled={!!busy}
-                        onClick={() => run('正在下载并校验 ' + v.name + '…', () => invokeDownloadVariant(selectedBoard.id, v.name))}
-                        className="rounded border border-blue-300 bg-white px-2 py-1 font-mono hover:bg-blue-50 disabled:opacity-50">
-                        {v.role} · {v.name} · {formatBytes(v.size)}
-                      </button>
+                  <div className="mt-3 space-y-3">
+                    {groupBoardVariants(selectedBoard.variants).map((grp) => (
+                      <div key={grp.key} className="space-y-1.5">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-semibold text-slate-800">{grp.title}</span>
+                          <span className="text-[11px] text-slate-500">{grp.subtitle}</span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {grp.items.map(({ variant, title, hint, badges }) => (
+                            <button
+                              key={variant.name}
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => run('正在下载并校验 ' + variant.name + '…', () => invokeDownloadVariant(selectedBoard.id, variant.name))}
+                              className="flex flex-col items-start rounded-md border border-blue-200 bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50"
+                            >
+                              <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-semibold text-slate-900">{title}</span>
+                                <div className="flex flex-wrap gap-1">
+                                  {badges.map((badge) => (
+                                    <span key={badge.text} className={'rounded px-1.5 py-0.5 text-[10px] font-medium ' + BADGE_STYLE[badge.tone]}>
+                                      {badge.text}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
+                              <div className="mt-1 font-mono text-[11px] text-slate-400">
+                                {variant.name} · {formatBytes(variant.size)}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     ))}
                   </div>
                 )}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <input type="file" accept=".bin,.rom,.cap,.fd" onChange={handlePickFile} className="text-xs" />
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={handlePickLocalFile}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" /> 选择本地固件…
+                </button>
                 <input
                   value={fwPath}
                   onChange={(e) => setFwPath(e.target.value)}
-                  placeholder="或粘贴 .bin / .rom 完整路径"
+                  placeholder="也可直接粘贴 .bin / .rom 完整路径"
                   className="min-w-72 flex-1 rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 />
                 <button

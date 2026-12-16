@@ -48,6 +48,7 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::reset_session,
             guardrails::probe_hardware,
             guardrails::inspect_rom_file,
+            guardrails::pick_firmware_file,
             guardrails::bind_artifact,
             guardrails::set_flash_mode,
             guardrails::set_fid_override,
