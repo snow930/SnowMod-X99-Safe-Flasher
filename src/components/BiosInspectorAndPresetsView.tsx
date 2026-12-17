@@ -803,6 +803,16 @@ export default function BiosInspectorAndPresetsView({
 
   const turboStatus = romInfo ? summarizeTurboStatus(romInfo) : null;
 
+  const smbiosIdentity = romInfo?.smbiosIdentity ?? null;
+  const smbiosBrand =
+    smbiosIdentity?.boardManufacturer ?? smbiosIdentity?.systemManufacturer ?? null;
+  const smbiosProduct =
+    smbiosIdentity?.boardProduct ?? smbiosIdentity?.systemProduct ?? null;
+  const smbiosModel =
+    [smbiosProduct, smbiosIdentity?.boardVersion ?? smbiosIdentity?.systemVersion ?? null]
+      .filter(Boolean)
+      .join(' ') || null;
+
   const setupWarnings = [...(romInfo?.warnings ?? []), ...(setupData?.warnings ?? [])];
   const bothLoading = romLoading || setupLoading;
 
@@ -986,12 +996,16 @@ export default function BiosInspectorAndPresetsView({
               </div>
             </div>
             <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3">
-              <div className="text-[11px] text-slate-500">SnowMod 品牌印记</div>
+              <div className="text-[11px] text-slate-500">品牌 / 厂商</div>
               <div className="mt-0.5 font-semibold text-slate-900">
-                {romInfo.brandTag ?? '—'}
+                {smbiosBrand ?? '—'}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-600">
-                日期 {romInfo.brandBiosDate ?? '—'} · 厂商 {romInfo.brandVendor ?? '—'}
+                型号 {smbiosModel ?? '—'} · BIOS 厂商 {smbiosIdentity?.biosVendor ?? '—'}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                BIOS {smbiosIdentity?.biosVersion ?? '—'} · {smbiosIdentity?.biosDate ?? '—'}
+                {romInfo.brandTag ? ` · SnowMod 印记 ${romInfo.brandTag}` : ''}
               </div>
             </div>
             <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2 lg:col-span-3">

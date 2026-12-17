@@ -754,7 +754,10 @@ mod tests {
         // serde camelCase 会把 a134c001 序列化成 hasA134c001，前端按 hasA134C001 读取；
         // 这里用显式 rename 固定键名，防止「A134C001 未检出」的静默误报回归。
         let feat_json = serde_json::to_value(&info.features).unwrap();
-        assert_eq!(feat_json.get("hasA134C001").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            feat_json.get("hasA134C001").and_then(|v| v.as_bool()),
+            Some(true)
+        );
         assert!(feat_json.get("hasA134c001").is_none());
         assert_eq!(info.features.rebar_mode, "NATIVE");
         assert_eq!(info.features.logo_mode, "GOP_LOGO_DXE");
@@ -768,6 +771,27 @@ mod tests {
             .smbios_static_strings
             .iter()
             .any(|s| s.contains("X99-TF")));
+        assert_eq!(
+            info.smbios_identity.board_manufacturer.as_deref(),
+            Some("HUANANZHI")
+        );
+        assert_eq!(
+            info.smbios_identity.board_product.as_deref(),
+            Some("X99-TF")
+        );
+        assert_eq!(
+            info.smbios_identity.board_version.as_deref(),
+            Some("V3.0 JX")
+        );
+        assert_eq!(
+            info.smbios_identity.bios_vendor.as_deref(),
+            Some("American Megatrends Inc.")
+        );
+        assert_eq!(info.smbios_identity.bios_version.as_deref(), Some("5.11"));
+        assert_eq!(
+            info.smbios_identity.bios_date.as_deref(),
+            Some("09/16/2022")
+        );
         assert_eq!(info.setup_var_size, Some(0x53));
         assert_eq!(info.intel_setup_var_size, Some(0x17CB));
         assert!(info

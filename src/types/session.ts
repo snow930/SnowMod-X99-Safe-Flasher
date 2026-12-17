@@ -173,6 +173,18 @@ export interface BiosFeatureSummary {
   spfValid: boolean;
 }
 
+export interface SmbiosIdentity {
+  biosVendor: string | null;
+  biosVersion: string | null;
+  biosDate: string | null;
+  systemManufacturer: string | null;
+  systemProduct: string | null;
+  systemVersion: string | null;
+  boardManufacturer: string | null;
+  boardProduct: string | null;
+  boardVersion: string | null;
+}
+
 export interface UnlockedMenuStatus {
   formIdHex: string;
   title: string;
@@ -193,6 +205,7 @@ export interface BiosRomInfo {
   brandBiosDate: string | null;
   brandVendor: string | null;
   smbiosStaticStrings: string[];
+  smbiosIdentity: SmbiosIdentity;
   fvCount: number;
   fvChecksumsOk: boolean;
   fitOffsetHex: string | null;

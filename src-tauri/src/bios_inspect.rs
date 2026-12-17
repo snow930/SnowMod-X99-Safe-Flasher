@@ -33,6 +33,20 @@ pub struct BiosFeatureSummary {
     pub spf_valid: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbiosIdentity {
+    pub bios_vendor: Option<String>,
+    pub bios_version: Option<String>,
+    pub bios_date: Option<String>,
+    pub system_manufacturer: Option<String>,
+    pub system_product: Option<String>,
+    pub system_version: Option<String>,
+    pub board_manufacturer: Option<String>,
+    pub board_product: Option<String>,
+    pub board_version: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnlockedMenuStatus {
@@ -57,6 +71,7 @@ pub struct BiosRomInfo {
     pub brand_bios_date: Option<String>,
     pub brand_vendor: Option<String>,
     pub smbios_static_strings: Vec<String>,
+    pub smbios_identity: SmbiosIdentity,
     pub fv_count: usize,
     pub fv_checksums_ok: bool,
     pub fit_offset_hex: Option<String>,
@@ -339,8 +354,8 @@ fn extract_brand_info(bios8: &[u8]) -> (Option<String>, Option<String>, Option<S
 
 fn parse_smbios_strings(payload: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut off = 0usize;
     let n = payload.len();
+    let mut off = 0usize;
     while off + 4 <= n {
         let stype = payload[off];
         if stype == 0x7F {
@@ -351,48 +366,40 @@ fn parse_smbios_strings(payload: &[u8]) -> Vec<String> {
             break;
         }
         let mut p = off + len;
-        if p + 2 > n {
-            break;
-        }
-        // String-set terminated by double NUL.
-        while p + 2 <= n {
-            if payload[p] == 0 && payload[p + 1] == 0 {
-                p += 2;
-                break;
-            }
+        while p < n && payload[p] != 0 {
             let s = p;
             while p < n && payload[p] != 0 {
                 p += 1;
             }
-            if p >= n {
-                break;
+            let text: String = payload[s..p]
+                .iter()
+                .map(|&b| {
+                    if b.is_ascii_graphic() || b == b' ' {
+                        b as char
+                    } else {
+                        '?'
+                    }
+                })
+                .collect();
+            if !text.trim().is_empty() {
+                out.push(text.trim().to_string());
             }
-            if p - s >= 2 {
-                let text: String = payload[s..p]
-                    .iter()
-                    .map(|&b| {
-                        if b.is_ascii_graphic() || b == b' ' {
-                            b as char
-                        } else {
-                            '?'
-                        }
-                    })
-                    .collect();
-                if !text.trim().is_empty() {
-                    out.push(text.trim().to_string());
-                }
+            if p < n {
+                p += 1;
             }
+        }
+        if p < n && payload[p] == 0 {
             p += 1;
+            if p < n && payload[p] == 0 {
+                p += 1;
+            }
         }
         off = p;
     }
     out
 }
-
-fn extract_smbios_static_strings(bios8: &[u8]) -> Vec<String> {
-    let Some(entry) = find_ffs_in_top_level(bios8, &GUID_SMBIOS_STATIC) else {
-        return Vec::new();
-    };
+fn extract_smbios_payload(bios8: &[u8]) -> Option<Vec<u8>> {
+    let entry = find_ffs_in_top_level(bios8, &GUID_SMBIOS_STATIC)?;
     let body = ffs_body(bios8, &entry);
     let outer = parse_outer_sections(body);
     let mut payload: Option<Vec<u8>> = None;
@@ -422,17 +429,109 @@ fn extract_smbios_static_strings(bios8: &[u8]) -> Vec<String> {
             }
         }
     }
-    let Some(mut payload) = payload else {
-        return Vec::new();
-    };
+    let mut payload = payload?;
     if payload.len() > 16 {
         payload.drain(..16); // skip FreeformSubtypeGuid subtype GUID
     }
+    Some(payload)
+}
+
+fn extract_smbios_static_strings(bios8: &[u8]) -> Vec<String> {
+    let Some(payload) = extract_smbios_payload(bios8) else {
+        return Vec::new();
+    };
     let parsed = parse_smbios_strings(&payload);
     if !parsed.is_empty() {
         return parsed;
     }
     extract_pe_ascii_strings(&payload, 4)
+}
+
+fn smbios_clean_string(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty()
+        || t.eq_ignore_ascii_case("Default string")
+        || t.eq_ignore_ascii_case("To be filled by O.E.M.")
+        || t.eq_ignore_ascii_case("System manufacturer")
+        || t.eq_ignore_ascii_case("System Product Name")
+        || t.eq_ignore_ascii_case("System Version")
+    {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+fn parse_smbios_identity(payload: &[u8]) -> SmbiosIdentity {
+    let mut id = SmbiosIdentity::default();
+    let n = payload.len();
+    let mut off = 0usize;
+    while off + 4 <= n {
+        let stype = payload[off];
+        if stype == 0x7F {
+            break;
+        }
+        let len = payload[off + 1] as usize;
+        if len < 4 || off + len > n {
+            break;
+        }
+        let mut p = off + len;
+        let mut strings: Vec<String> = Vec::new();
+        while p < n && payload[p] != 0 {
+            let s = p;
+            while p < n && payload[p] != 0 {
+                p += 1;
+            }
+            strings.push(String::from_utf8_lossy(&payload[s..p]).to_string());
+            if p < n {
+                p += 1;
+            }
+        }
+        if p < n && payload[p] == 0 {
+            p += 1;
+            if p < n && payload[p] == 0 {
+                p += 1;
+            }
+        }
+        let get = |idx: usize| -> Option<String> {
+            idx.checked_sub(1)
+                .and_then(|i| strings.get(i))
+                .and_then(|s| smbios_clean_string(s))
+        };
+        if stype == 0 && len >= 9 {
+            if id.bios_vendor.is_none() {
+                id.bios_vendor = get(payload[off + 4] as usize);
+            }
+            if id.bios_version.is_none() {
+                id.bios_version = get(payload[off + 5] as usize);
+            }
+            if id.bios_date.is_none() {
+                id.bios_date = get(payload[off + 8] as usize);
+            }
+        } else if stype == 1 && len >= 7 {
+            if id.system_manufacturer.is_none() {
+                id.system_manufacturer = get(payload[off + 4] as usize);
+            }
+            if id.system_product.is_none() {
+                id.system_product = get(payload[off + 5] as usize);
+            }
+            if id.system_version.is_none() {
+                id.system_version = get(payload[off + 6] as usize);
+            }
+        } else if stype == 2 && len >= 7 {
+            if id.board_manufacturer.is_none() {
+                id.board_manufacturer = get(payload[off + 4] as usize);
+            }
+            if id.board_product.is_none() {
+                id.board_product = get(payload[off + 5] as usize);
+            }
+            if id.board_version.is_none() {
+                id.board_version = get(payload[off + 6] as usize);
+            }
+        }
+        off = p;
+    }
+    id
 }
 
 fn validate_spf(bios8: &[u8]) -> bool {
@@ -629,6 +728,9 @@ pub fn inspect_rom_detail_impl(path: &str) -> Result<BiosRomInfo, GateError> {
 
     let (brand_vendor, brand_tag, brand_bios_date) = extract_brand_info(bios8);
     let smbios_static_strings = extract_smbios_static_strings(bios8);
+    let smbios_identity = extract_smbios_payload(bios8)
+        .map(|payload| parse_smbios_identity(&payload))
+        .unwrap_or_default();
 
     let fvs = find_top_fvs(bios8);
     let fv_count = fvs.len();
@@ -731,6 +833,7 @@ pub fn inspect_rom_detail_impl(path: &str) -> Result<BiosRomInfo, GateError> {
         brand_bios_date,
         brand_vendor,
         smbios_static_strings,
+        smbios_identity,
         fv_count,
         fv_checksums_ok,
         fit_offset_hex,
