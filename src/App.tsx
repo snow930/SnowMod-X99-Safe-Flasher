@@ -965,6 +965,11 @@ export default function App() {
                                 ? '实测全核睿频已拉升，当前鸡血全核已正常生效；上方注册表读数非零不影响已生效的倍频。'
                                 : microcode.verdictDetail}
                             </p>
+                            {!turboSample && microcode.dllState !== 'MISSING_DANGER' && (
+                              <p className="text-[11px] font-medium text-blue-800">
+                                是否鸡血：未知（未实测） · 请点右侧「测全核睿频 (2s)」确认（微码 / 注册表读数只是参考，不能当判据）。
+                              </p>
+                            )}
                             <details className="text-[11px] text-slate-500">
                               <summary className="cursor-pointer select-none hover:text-slate-700">
                                 为什么注册表微码读数非零，但鸡血依然有效？
@@ -1787,6 +1792,7 @@ export default function App() {
             romPath={workbenchRomPath}
             boundArtifactPath={snap?.artifact?.path ?? null}
             probeDumpPath={probe?.probeDumpPath ?? null}
+            turboSample={turboSample}
             onPathChange={setWorkbenchRomPath}
             onBindModifiedRom={handleBindModifiedRom}
             onContinueToLogo={(modifiedPath) => openWorkbenchTab('logo', modifiedPath)}

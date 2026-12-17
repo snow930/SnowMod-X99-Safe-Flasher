@@ -42,6 +42,7 @@ import type {
   GateError,
   QuickControlInfo,
   SetupEditRequest,
+  TurboSampleResult,
 } from '../types/session';
 import { formatBytes } from '../utils/cryptoAndBinary';
 import { OperationProgressMeter, useOperationProgress } from './OperationProgress';
@@ -52,6 +53,7 @@ interface BiosInspectorAndPresetsViewProps {
   romPath: string;
   boundArtifactPath: string | null;
   probeDumpPath?: string | null;
+  turboSample?: TurboSampleResult | null;
   onPathChange: (path: string) => void;
   onBindModifiedRom: (path: string) => Promise<void>;
   onContinueToLogo?: (path: string) => void;
@@ -406,6 +408,7 @@ export default function BiosInspectorAndPresetsView({
   romPath,
   boundArtifactPath,
   probeDumpPath,
+  turboSample,
   onPathChange,
   onBindModifiedRom,
   onContinueToLogo,
@@ -945,6 +948,8 @@ export default function BiosInspectorAndPresetsView({
   }, [romInfo]);
 
   const turboStatus = romInfo ? summarizeTurboStatus(romInfo) : null;
+  const turboVerified = turboSample ? turboSample.likelyUnlocked : null;
+  const turboHeadline = turboVerified === null ? '未知' : turboVerified ? '已鸡血' : '未鸡血';
 
   const smbiosIdentity = romInfo?.smbiosIdentity ?? null;
   const smbiosBrand =
@@ -1116,7 +1121,7 @@ export default function BiosInspectorAndPresetsView({
             <div
               className={
                 'mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border-2 px-4 py-3 ' +
-                (turboStatus.isTurbo
+                (turboVerified === true
                   ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
                   : 'border-slate-300 bg-slate-50 text-slate-800')
               }
@@ -1124,14 +1129,12 @@ export default function BiosInspectorAndPresetsView({
               <div className="flex items-center gap-2">
                 <Zap
                   className={
-                    'h-9 w-9 ' + (turboStatus.isTurbo ? 'text-emerald-600' : 'text-slate-400')
+                    'h-9 w-9 ' + (turboVerified === true ? 'text-emerald-600' : 'text-slate-400')
                   }
                 />
                 <div>
                   <div className="text-[11px] font-medium opacity-70">是否鸡血</div>
-                  <div className="text-2xl font-black leading-none tracking-wide">
-                    {turboStatus.headline}
-                  </div>
+                  <div className="text-2xl font-black leading-none tracking-wide">{turboHeadline}</div>
                 </div>
               </div>
               <div className="h-10 w-px bg-current opacity-20" />
@@ -1152,6 +1155,15 @@ export default function BiosInspectorAndPresetsView({
                     {turboStatus.caution}
                   </div>
                 )}
+                <div className="mt-1 text-[11px] font-medium text-blue-800">
+                  {turboSample
+                    ? (turboSample.likelyUnlocked ? '本机实测：' : '本机实测未拉升：') +
+                      turboSample.summary +
+                      '（实测于 ' +
+                      turboSample.sampledAt +
+                      '）'
+                    : '未实测：此卡仅为固件静态特征，是否真的鸡血请到「安全刷写与检测 → 01 只读检测」点「测全核睿频 (2s)」确认。'}
+                </div>
               </div>
             </div>
           )}
