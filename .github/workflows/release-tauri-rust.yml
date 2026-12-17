@@ -94,7 +94,9 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
+      # GitHub 不支持 user-owned private 仓库的 attestation（会报 "Feature not available" 并阻断发布），仅在公开仓库执行
       - name: Generate SLSA Build Provenance Attestation
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: release-artifacts/*.exe
