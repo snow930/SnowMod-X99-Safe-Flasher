@@ -26,50 +26,47 @@ export default function PageHelp({
   const total = termCount + content.faqs.length + (showGlossary ? GLOSSARY.length : 0);
 
   return (
-    <section className="rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2.5 text-xs">
-      <div className="flex items-start gap-2">
-        <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-sky-900">
-            页面说明 / FAQ{content.title ? ' · ' + content.title : ''}
+    <details className="group rounded-lg border border-sky-200 bg-sky-50/60 text-xs">
+      <summary className="flex cursor-pointer list-none select-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
+        <BookOpen className="h-4 w-4 shrink-0 text-sky-700" />
+        <span className="font-semibold text-sky-900">
+          页面说明 / FAQ{content.title ? ' · ' + content.title : ''}
+        </span>
+        <span className="ml-auto text-[11px] font-normal text-sky-700/80">
+          点击展开 / 收起 · 共 {total} 条
+        </span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-sky-700 transition-transform group-open:rotate-180" />
+      </summary>
+
+      <div className="border-t border-sky-200 px-3 py-2.5">
+        <div className="font-semibold text-slate-800">页面说明</div>
+        <p className="mt-1 leading-relaxed text-slate-700">{content.description}</p>
+
+        {(content.sections ?? []).map((section) => (
+          <div key={section.title} className="mt-2">
+            <div className="font-semibold text-slate-800">{section.title}</div>
+            <HelpItems items={section.items} />
           </div>
-          <p className="mt-1 leading-relaxed text-slate-700">{content.description}</p>
+        ))}
+
+        <div className="mt-3">
+          <div className="font-semibold text-slate-800">FAQ</div>
+          <ol className="mt-1 list-decimal space-y-1 pl-5 leading-relaxed text-slate-700">
+            {content.faqs.map((faq, i) => (
+              <li key={i}>
+                <span className="font-semibold text-slate-800">{faq.label}</span> {faq.text}
+              </li>
+            ))}
+          </ol>
         </div>
-      </div>
 
-      <details className="group mt-1.5">
-        <summary className="flex cursor-pointer select-none items-center gap-1.5 font-medium text-sky-800">
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180" />
-          展开名词解释与 FAQ（共 {total} 条）
-        </summary>
-
-        <div className="mt-2 border-t border-sky-200 pt-2">
-          {(content.sections ?? []).map((section) => (
-            <div key={section.title} className="mt-2 first:mt-0">
-              <div className="font-semibold text-slate-800">{section.title}</div>
-              <HelpItems items={section.items} />
-            </div>
-          ))}
-
+        {showGlossary && (
           <div className="mt-3">
-            <div className="font-semibold text-slate-800">FAQ</div>
-            <ol className="mt-1 list-decimal space-y-1 pl-5 leading-relaxed text-slate-700">
-              {content.faqs.map((faq, i) => (
-                <li key={i}>
-                  <span className="font-semibold text-slate-800">{faq.label}</span> {faq.text}
-                </li>
-              ))}
-            </ol>
+            <div className="font-semibold text-slate-800">全局术语速查</div>
+            <HelpItems items={GLOSSARY} />
           </div>
-
-          {showGlossary && (
-            <div className="mt-3">
-              <div className="font-semibold text-slate-800">全局术语速查</div>
-              <HelpItems items={GLOSSARY} />
-            </div>
-          )}
-        </div>
-      </details>
-    </section>
+        )}
+      </div>
+    </details>
   );
 }
