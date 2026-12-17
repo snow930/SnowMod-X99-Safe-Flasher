@@ -80,7 +80,26 @@ jobs:
             }
           }
 
-          $lines = Get-ChildItem -Path "release-artifacts/*.exe" | Sort-Object Name | ForEach-Object {
+          # 完整开箱包：exe + 同目录 bin（FPTW64.exe / fparts.txt / DLL）+ 使用说明
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $bundleName = "SnowMod-X99-Helper-v$version-win64"
+          $stageDir = Join-Path $env:RUNNER_TEMP $bundleName
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "release-artifacts/snowmod-x99-helper-portable.exe" (Join-Path $stageDir "snowmod-x99-helper-portable.exe")
+          Copy-Item -Recurse -Force "bin" (Join-Path $stageDir "bin")
+          $readmeLines = @(
+            "SnowMod 助手 v$version 完整包（Windows x64）",
+            "",
+            "1. 保持目录结构解压（不要单独只拿走 exe，bin 文件夹要和 exe 放一起）。",
+            "2. 双击 snowmod-x99-helper-portable.exe 启动（建议右键以管理员身份运行）。",
+            "3. bin 文件夹已自带 FPTW64.exe、fparts.txt、idrvdll32e.DLL、pmxdll32e.DLL，无需另外下载。",
+            "4. 首次运行会自动做只读硬件检测；刷写前请按向导先完成原厂备份。"
+          )
+          $readmeLines | Out-File -FilePath (Join-Path $stageDir "README-使用说明.txt") -Encoding utf8
+          Compress-Archive -Path $stageDir -DestinationPath "release-artifacts/$bundleName.zip" -Force
+
+          $lines = Get-ChildItem -Path "release-artifacts" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLower()
             "$hash  $($_.Name)"
           }
@@ -108,4 +127,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/*.exe
+            release-artifacts/*.zip
             release-artifacts/SHA256SUMS.txt

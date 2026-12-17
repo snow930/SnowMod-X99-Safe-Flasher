@@ -34,6 +34,12 @@
       "icons/128x128.png",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../bin/FPTW64.exe": "bin/FPTW64.exe",
+      "../bin/fparts.txt": "bin/fparts.txt",
+      "../bin/idrvdll32e.DLL": "bin/idrvdll32e.DLL",
+      "../bin/pmxdll32e.DLL": "bin/pmxdll32e.DLL"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

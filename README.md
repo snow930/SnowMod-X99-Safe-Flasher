@@ -17,16 +17,32 @@
 
 ## 快速开始
 
-### 1. 下载与校验完整性
-1. 前往本仓库右侧 **[Releases](../../releases)** 页面，下载最新版本的 `snowmod-x99-helper-portable.exe`（免安装便携版）或 `*-setup.exe`（安装包），以及同版本的 `SHA256SUMS.txt`。
-2. 建议在运行前核对文件哈希（在 PowerShell 中执行）：
-   ```powershell
-   Get-FileHash -Algorithm SHA256 .\snowmod-x99-helper-portable.exe
-   ```
-   确认输出的 SHA-256 与 Release 页面公布的 `SHA256SUMS.txt` 完全一致。
+### 1. 下载完整包（推荐，开箱即用）
+
+前往本仓库右侧 **[Releases](../../releases)** 页面，推荐下载 **`SnowMod-X99-Helper-v0.3.0-win64.zip`** 完整包：
+
+```text
+SnowMod-X99-Helper-v0.3.0-win64/
+├── snowmod-x99-helper-portable.exe   # 主程序（双击即用）
+├── bin/
+│   ├── FPTW64.exe
+│   ├── fparts.txt
+│   ├── idrvdll32e.DLL
+│   └── pmxdll32e.DLL
+└── README-使用说明.txt
+```
+
+解压到任意目录后双击 `snowmod-x99-helper-portable.exe` 即可，**不需要手工再找 FPTW64 等文件**。
+也可单独下载 `snowmod-x99-helper-portable.exe` 或 `*-setup.exe`（NSIS 安装包已内置 `bin/`）。
+建议核对文件哈希（在 PowerShell 中执行），确认与 Release 发布的 `SHA256SUMS.txt` 一致：
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\snowmod-x99-helper-portable.exe
+```
 
 ### 2. 放置刷写组件与固件
-为降低杀毒软件误报风险，主程序不内嵌打包 `FPTW64.exe`。请将所需文件按以下目录结构放置：
+
+完整包和 NSIS 安装包已自带 `bin/`，无需手工放置。只有单独使用 portable exe 或从源码构建时，才需要把仓库的 `bin/` 目录放在 `snowmod-x99-helper.exe` 同目录下：
 
 ```text
 SnowMod-X99-Helper/
