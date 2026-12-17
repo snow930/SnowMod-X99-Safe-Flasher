@@ -130,6 +130,10 @@ export async function invokeDownloadVariant(boardId: string, variantName: string
   return requireInvoke()<FlasherSnapshot>('download_manifest_variant', { boardId, variantName });
 }
 
+export async function invokeOpenDownloadDirectory(): Promise<string> {
+  return requireInvoke()<string>('open_download_directory');
+}
+
 export async function listenVariantDownloadProgress(
   handler: (progress: VariantDownloadProgress) => void
 ): Promise<() => void> {

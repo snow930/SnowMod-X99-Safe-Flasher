@@ -22,6 +22,7 @@ import {
   invokeSetFlashMode,
   invokeSetMicrocodeBypass,
   isNativeTauriRuntime,
+  invokeOpenDownloadDirectory,
   listenVariantDownloadProgress,
 } from './services/tauriBridge';
 import type {
@@ -379,6 +380,14 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenDownloadDir = async () => {
+    try {
+      await invokeOpenDownloadDirectory();
+    } catch (e) {
+      setError(asGateError(e));
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white px-6 pt-4">
@@ -658,6 +667,12 @@ export default function App() {
                     />
                   </div>
                   <div className="mt-1">{downloadProgress.message}</div>
+                  {downloadProgress.phase === 'done' && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px]">保存位置：{snap?.artifact?.path ?? env?.downloadDir ?? ''}</span>
+                      <button type="button" onClick={handleOpenDownloadDir} className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50">打开目录</button>
+                    </div>
+                  )}
                   {downloadProgress.phase === 'error' && (
                     <div className="mt-1 text-[11px] font-medium">
                       请检查网络连接后重试；若仍失败，可点击「选择本地固件…」手动选择已下载好的固件文件。
@@ -677,6 +692,7 @@ export default function App() {
                     </label>
                   )}
                   <button type="button" disabled={!!busy} onClick={handleRefreshManifest} className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50">刷新在线清单</button>
+                  <button type="button" onClick={handleOpenDownloadDir} title={env?.downloadDir ? '下载目录：' + env.downloadDir : undefined} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50">打开目录</button>
                 </div>
                 {manifest && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">

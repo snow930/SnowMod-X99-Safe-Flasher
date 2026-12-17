@@ -69,6 +69,7 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::get_manifest,
             guardrails::refresh_manifest,
             guardrails::download_manifest_variant,
+            guardrails::open_download_directory,
             bios_commands::pick_image_file,
             bios_commands::pick_save_rom_file,
             bios_commands::pick_save_image_file,

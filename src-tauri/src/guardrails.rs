@@ -36,6 +36,7 @@ pub struct RuntimeEnvStatus {
     pub fptw64_sha256: Option<String>,
     pub bak_dir_exists: bool,
     pub data_dir: String,
+    pub download_dir: String,
     pub mcupdate_dll_active: bool,
     pub mcupdate_backup_exists: bool,
     pub is_admin: bool,
@@ -60,6 +61,18 @@ fn resolve_app_root() -> PathBuf {
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub(crate) fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// 在线固件默认下载到 exe 同目录（便于用户直接找到文件）。
+pub(crate) fn download_dir() -> PathBuf {
+    exe_dir()
 }
 
 fn resolve_fptw64_path() -> PathBuf {
@@ -344,6 +357,7 @@ pub fn check_runtime_env() -> Result<RuntimeEnvStatus, String> {
         fptw64_sha256: fpt_sha,
         bak_dir_exists: data_root().join("bak").exists(),
         data_dir: data_root().display().to_string(),
+        download_dir: download_dir().display().to_string(),
         mcupdate_dll_active: dll_path.exists(),
         mcupdate_backup_exists: dll_bak.exists(),
         is_admin: crate::startup::is_running_as_admin(),
@@ -1122,13 +1136,10 @@ pub async fn download_manifest_variant(
     }
 
     let total = variant.size;
-    let cache_dir = data_root()
-        .join("cache")
-        .join("sha256")
-        .join(&variant.sha256);
-    fs::create_dir_all(&cache_dir)
-        .map_err(|e| GateError::with_detail("cache_io", "创建缓存目录失败", e.to_string()))?;
-    let dest = cache_dir.join(&variant.name);
+    let download_dir = download_dir();
+    fs::create_dir_all(&download_dir)
+        .map_err(|e| GateError::with_detail("cache_io", "创建下载目录失败", e.to_string()))?;
+    let dest = download_dir.join(&variant.name);
     let mut usable = false;
     if dest.exists() {
         if let Ok(bytes) = fs::read(&dest) {
@@ -1147,7 +1158,7 @@ pub async fn download_manifest_variant(
             "命中本地缓存，正在校验已有文件…",
         );
     } else {
-        let part = cache_dir.join(format!("{}.part", variant.name));
+        let part = download_dir.join(format!("{}.part", variant.name));
         emit_variant_progress(
             &app,
             &board_id,
@@ -1274,8 +1285,11 @@ pub async fn download_manifest_variant(
                 "下载的固件大小与 manifest 不一致，已丢弃",
             ));
         }
+        if dest.exists() {
+            let _ = fs::remove_file(&dest);
+        }
         fs::rename(&part, &dest)
-            .map_err(|e| GateError::with_detail("cache_io", "缓存重命名失败", e.to_string()))?;
+            .map_err(|e| GateError::with_detail("cache_io", "保存下载文件失败", e.to_string()))?;
     }
 
     let view = inspect_artifact(&dest.to_string_lossy())?;
@@ -1305,6 +1319,20 @@ pub async fn download_manifest_variant(
         format!("下载完成，已通过 SHA-256 校验并绑定：{}", view.file_name),
     );
     Ok(snap)
+}
+
+#[tauri::command]
+pub fn open_download_directory() -> Result<String, GateError> {
+    let dir = download_dir();
+    if !dir.exists() {
+        return Err(GateError::new("download_dir_missing", "下载目录不存在"));
+    }
+    let mut cmd = Command::new("explorer.exe");
+    cmd.arg(&dir);
+    cmd.spawn().map_err(|e| {
+        GateError::with_detail("open_directory_failed", "无法打开下载目录", e.to_string())
+    })?;
+    Ok(dir.display().to_string())
 }
 
 #[cfg(target_os = "windows")]

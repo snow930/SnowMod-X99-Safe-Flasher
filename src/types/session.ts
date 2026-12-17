@@ -89,6 +89,7 @@ export interface RuntimeEnvStatus {
   fptw64Sha256: string | null;
   bakDirExists: boolean;
   dataDir: string;
+  downloadDir: string;
   mcupdateDllActive: boolean;
   mcupdateBackupExists: boolean;
   isAdmin: boolean;
