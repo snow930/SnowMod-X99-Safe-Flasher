@@ -86,13 +86,18 @@ fn default_scope_bios_only() -> String {
     "BIOS_ONLY".to_string()
 }
 
+/// 所有生成目录（bak / logs / probe / verify / manifest 缓存等）优先放在 exe 同目录，
+/// 方便用户直接查看和操作；只有 exe 所在目录不可写（如 Program Files）时才回退到
+/// `%LOCALAPPDATA%\SnowMod`。
 pub(crate) fn data_root() -> PathBuf {
+    let exe = exe_dir();
+    if is_dir_writable(&exe) {
+        return exe;
+    }
     if let Ok(base) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(base).join("SnowMod");
     }
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("SnowMod")
+    exe
 }
 
 pub(crate) fn append_session_log(level: &str, message: &str) {
@@ -796,6 +801,8 @@ pub async fn probe_hardware(
     let app_for_job = app.clone();
     let probe = tauri::async_runtime::spawn_blocking(move || -> HardwareProbeResult {
         let ps_script = r#"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Console]::OutputEncoding
 $board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1 Manufacturer, Product
 $bios  = Get-CimInstance Win32_BIOS | Select-Object -First 1 SMBIOSBIOSVersion, ReleaseDate
 $cpus  = @(Get-CimInstance Win32_Processor)
@@ -818,7 +825,7 @@ $dimmCount = $dimms.Count
 $perGb = if ($dimmCount -gt 0) { [math]::Round($ramGb / $dimmCount) } else { 0 }
 $memDesc = if ($memType -ne "") {
   if ($dimmCount -gt 0 -and $perGb -gt 0 -and $speedMhz -gt 0) {
-    "${ramGb} GB ${memType} (${dimmCount}x${perGb} GB · ${speedMhz} MHz)"
+    "${ramGb} GB ${memType} (${dimmCount}x${perGb} GB / ${speedMhz} MHz)"
   } elseif ($dimmCount -gt 0 -and $perGb -gt 0) {
     "${ramGb} GB ${memType} (${dimmCount}x${perGb} GB)"
   } else {

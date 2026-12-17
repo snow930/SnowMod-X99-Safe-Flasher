@@ -75,10 +75,16 @@ Get-FileHash -Algorithm SHA256 .\SnowMod-X99-Helper-v0.3.0-win64.zip
 
 ### 第三步：常用文件保存位置
 
-- **下载的在线固件**：默认保存在主程序所在目录；若程序位于 `Program Files` 等无写权限目录，会自动保存到 `%LOCALAPPDATA%\SnowMod\downloads`（可在界面直接点「打开目录」）。
-- **本机 BIOS 备份与回滚脚本**：`%LOCALAPPDATA%\SnowMod\bak`（**强烈建议将备份文件额外拷贝一份到 U 盘或手机/网盘**）。
-- **当前运行中 BIOS 只读探针缓存**：`%LOCALAPPDATA%\SnowMod\probe\current_bios.bin`。
-- **会话操作日志**：`%LOCALAPPDATA%\SnowMod\logs\session_YYYYMMDD.jsonl`。
+**所有生成的文件和目录都在主程序 exe 同目录**（文件资源管理器里直接能看到，方便操作）：
+
+- **本机 BIOS 备份与回滚脚本**：`bak\`（**强烈建议将备份文件额外拷贝一份到 U 盘或手机/网盘**）
+- **当前运行中 BIOS 只读探针缓存**：`probe\current_bios.bin`
+- **会话操作日志**：`logs\session_YYYYMMDD.jsonl`
+- **刷写回读校验文件**：`verify\verify_*.bin`
+- **在线固件下载**：直接保存在 exe 同目录
+- **在线清单缓存**：`manifest.json`、`manifest.download.json`
+
+只有 exe 所在目录不可写（如程序放在 `Program Files` 等）时，才会自动回退到 `%LOCALAPPDATA%\SnowMod\`；界面底部会显示实际「数据目录」。
 
 ---
 
