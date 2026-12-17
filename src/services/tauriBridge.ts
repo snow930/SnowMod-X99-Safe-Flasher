@@ -12,6 +12,8 @@ import type {
   SetupEditRequest,
   TurboSampleResult,
   VariantDownloadProgress,
+  GithubMirrorInfo,
+  MirrorProbeResult,
 } from '../types/session';
 
 interface TauriGlobal {
@@ -122,12 +124,32 @@ export async function invokeGetManifest(): Promise<Manifest> {
   return requireInvoke()<Manifest>('get_manifest');
 }
 
-export async function invokeRefreshManifest(url: string): Promise<Manifest> {
-  return requireInvoke()<Manifest>('refresh_manifest', { url });
+export async function invokeRefreshManifest(url: string, mirrorId?: string): Promise<Manifest> {
+  return requireInvoke()<Manifest>('refresh_manifest', { url, mirrorId: mirrorId ?? null });
 }
 
-export async function invokeDownloadVariant(boardId: string, variantName: string): Promise<FlasherSnapshot> {
-  return requireInvoke()<FlasherSnapshot>('download_manifest_variant', { boardId, variantName });
+export async function invokeDownloadVariant(
+  boardId: string,
+  variantName: string,
+  mirrorId?: string
+): Promise<FlasherSnapshot> {
+  return requireInvoke()<FlasherSnapshot>('download_manifest_variant', {
+    boardId,
+    variantName,
+    mirrorId: mirrorId ?? null,
+  });
+}
+
+export async function invokeGetGithubMirrors(): Promise<GithubMirrorInfo[]> {
+  return requireInvoke()<GithubMirrorInfo[]>('get_github_mirrors');
+}
+
+export async function invokeProbeGithubMirrors(url: string): Promise<MirrorProbeResult[]> {
+  return requireInvoke()<MirrorProbeResult[]>('probe_github_mirrors', { url });
+}
+
+export async function invokeOpenExternalUrl(url: string): Promise<void> {
+  return requireInvoke()<void>('open_external_url', { url });
 }
 
 export async function invokeOpenDownloadDirectory(): Promise<string> {

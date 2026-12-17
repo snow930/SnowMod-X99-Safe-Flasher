@@ -2,6 +2,7 @@ mod bios_commands;
 mod bios_inspect;
 mod bios_logo;
 mod bios_setup;
+mod github_mirror;
 mod guardrails;
 mod manifest;
 mod microcode;
@@ -70,6 +71,9 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::refresh_manifest,
             guardrails::download_manifest_variant,
             guardrails::open_download_directory,
+            guardrails::open_external_url,
+            github_mirror::get_github_mirrors,
+            github_mirror::probe_github_mirrors,
             bios_commands::pick_image_file,
             bios_commands::pick_save_rom_file,
             bios_commands::pick_save_image_file,

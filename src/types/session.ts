@@ -123,6 +123,20 @@ export interface Manifest {
   boards: ManifestBoard[];
 }
 
+export interface GithubMirrorInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface MirrorProbeResult {
+  id: string;
+  name: string;
+  ok: boolean;
+  latencyMs: number;
+  detail: string;
+}
+
 export interface VariantDownloadProgress {
   boardId: string;
   variantName: string;

@@ -23,6 +23,9 @@ import {
   invokeSetMicrocodeBypass,
   isNativeTauriRuntime,
   invokeOpenDownloadDirectory,
+  invokeGetGithubMirrors,
+  invokeProbeGithubMirrors,
+  invokeOpenExternalUrl,
   listenVariantDownloadProgress,
 } from './services/tauriBridge';
 import type {
@@ -33,6 +36,8 @@ import type {
   RuntimeEnvStatus,
   TurboSampleResult,
   VariantDownloadProgress,
+  GithubMirrorInfo,
+  MirrorProbeResult,
 } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
@@ -51,6 +56,7 @@ const STAGE_LABEL: Record<string, string> = {
 
 const STEP_NAMES = ['01 只读检测', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
 const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/manifest.json';
+const RELEASE_URL = 'https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest';
 
 type WorkbenchTab = 'flash' | 'bios_setup' | 'logo';
 
@@ -137,6 +143,10 @@ export default function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GateError | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<VariantDownloadProgress | null>(null);
+  const [mirrorId, setMirrorId] = useState('auto');
+  const [mirrors, setMirrors] = useState<GithubMirrorInfo[]>([]);
+  const [mirrorProbes, setMirrorProbes] = useState<MirrorProbeResult[]>([]);
+  const [mirrorProbing, setMirrorProbing] = useState(false);
   const [fwPath, setFwPath] = useState('');
   const [typedFid, setTypedFid] = useState('');
   const [powerConfirmed, setPowerConfirmed] = useState(false);
@@ -235,6 +245,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isNativeTauriRuntime()) return;
+    invokeGetGithubMirrors()
+      .then(setMirrors)
+      .catch(() => {});
+    invokeProbeGithubMirrors(DEFAULT_MANIFEST_URL)
+      .then((res) => {
+        setMirrorProbes(res);
+        const best = res.find((p) => p.ok);
+        if (best) setMirrorId(best.id);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     const path = snap?.artifact?.path;
     if (!path) return;
     setWorkbenchRomPath((prev) => (!prev || prev === path ? path : prev));
@@ -256,12 +280,13 @@ export default function App() {
   const downloadPercent = downloadProgress
     ? Math.min(100, Math.round((downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes)) * 100))
     : 0;
+  const bestMirror = mirrorProbes.find((p) => p.ok) ?? null;
 
   const handleRefreshManifest = async () => {
     setBusy('正在刷新在线清单…');
     setError(null);
     try {
-      setManifest(await invokeRefreshManifest(DEFAULT_MANIFEST_URL));
+      setManifest(await invokeRefreshManifest(DEFAULT_MANIFEST_URL, mirrorId));
     } catch (e) {
       setError(asGateError(e));
     } finally {
@@ -355,7 +380,7 @@ export default function App() {
       message: '准备开始下载…',
     });
     try {
-      setSnap(await invokeDownloadVariant(boardId, variantName));
+      setSnap(await invokeDownloadVariant(boardId, variantName, mirrorId));
       setDownloadProgress({
         boardId,
         variantName,
@@ -378,13 +403,27 @@ export default function App() {
     } finally {
       setBusy(null);
     }
-  }, []);
+  }, [mirrorId]);
 
   const handleOpenDownloadDir = async () => {
     try {
       await invokeOpenDownloadDirectory();
     } catch (e) {
       setError(asGateError(e));
+    }
+  };
+
+  const handleProbeGithubMirrors = async () => {
+    setMirrorProbing(true);
+    try {
+      const res = await invokeProbeGithubMirrors(DEFAULT_MANIFEST_URL);
+      setMirrorProbes(res);
+      const best = res.find((p) => p.ok);
+      if (best) setMirrorId(best.id);
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setMirrorProbing(false);
     }
   };
 
@@ -398,9 +437,16 @@ export default function App() {
               <h1 className="text-lg font-bold">SnowMod 助手</h1>
             </div>
             <div className="flex items-center gap-2 text-xs">
-              <span className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600">
-                v{env?.appVersion ?? '0.3.0'}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  invokeOpenExternalUrl(RELEASE_URL).catch((e) => setError(asGateError(e)));
+                }}
+                title="点击查看 GitHub Release 更新"
+                className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+              >
+                v{env?.appVersion ?? '0.3.0'} ↗
+              </button>
               {env && (
                 env.isAdmin ? (
                   <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
@@ -693,6 +739,29 @@ export default function App() {
                   )}
                   <button type="button" disabled={!!busy} onClick={handleRefreshManifest} className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50">刷新在线清单</button>
                   <button type="button" onClick={handleOpenDownloadDir} title={env?.downloadDir ? '下载目录：' + env.downloadDir : undefined} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50">打开目录</button>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-700">GitHub 下载线路</span>
+                  <select value={mirrorId} onChange={(e) => setMirrorId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
+                    <option value="auto">自动测速（选最优）</option>
+                    {mirrors.map((m) => (
+                      <option key={m.id} value={m.id}>{m.name}</option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={handleProbeGithubMirrors} disabled={mirrorProbing} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                    {mirrorProbing ? '测速中…' : '测速并选最优'}
+                  </button>
+                  {bestMirror && <span className="text-[11px] text-emerald-700">最优：{bestMirror.name} · {bestMirror.latencyMs} ms</span>}
+                  {mirrorProbes.length > 0 && (
+                    <span className="flex flex-wrap gap-1 text-[11px]">
+                      {mirrorProbes.map((p) => (
+                        <span key={p.id} title={p.detail} className={'rounded border px-1.5 py-0.5 ' + (p.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-400')}>
+                          {p.name} {p.ok ? p.latencyMs + 'ms' : '×'}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  <span className="text-[11px] text-slate-500">下载 / 在线清单等 GitHub 链接按此线路访问；自动测速会实测并选延迟最低的可用线路。</span>
                 </div>
                 {manifest && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">

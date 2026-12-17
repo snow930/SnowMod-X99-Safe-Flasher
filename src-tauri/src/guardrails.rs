@@ -1009,7 +1009,7 @@ pub fn toggle_win11_mcupdate(disable: bool) -> Result<String, String> {
     let st = microcode::apply_microcode_action(if disable { "enable" } else { "restore" })?;
     Ok(st.verdict_title)
 }
-fn curl_path() -> PathBuf {
+pub(crate) fn curl_path() -> PathBuf {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     PathBuf::from(root).join("System32").join("curl.exe")
 }
@@ -1024,6 +1024,7 @@ pub fn get_manifest() -> Manifest {
 pub async fn refresh_manifest(
     state: State<'_, AppState>,
     url: String,
+    mirror_id: Option<String>,
 ) -> Result<Manifest, GateError> {
     let allowed = url.starts_with("https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/")
         || url.starts_with("https://github.com/snow930/SnowMod-X99BIOS/");
@@ -1033,6 +1034,8 @@ pub async fn refresh_manifest(
             "只允许从 snow930/SnowMod-X99BIOS 的 GitHub 地址拉取清单",
         ));
     }
+    let mirror = crate::github_mirror::resolve(mirror_id.as_deref(), &url)?;
+    let target_url = crate::github_mirror::build_url(mirror, &url);
     let tmp = data_root().join("manifest.download.json");
     if let Some(p) = tmp.parent() {
         fs::create_dir_all(p).map_err(|e| {
@@ -1042,13 +1045,13 @@ pub async fn refresh_manifest(
     let mut cmd = new_command(&curl_path());
     cmd.args(["-fsSL", "--max-time", "120", "-o"])
         .arg(&tmp)
-        .arg(&url);
+        .arg(&target_url);
     let out = run_with_timeout(cmd, Duration::from_secs(150))
         .map_err(|e| GateError::with_detail("manifest_download_failed", "下载 manifest 失败", e))?;
     if !out.status.success() {
         return Err(GateError::with_detail(
             "manifest_download_failed",
-            "下载 manifest 失败",
+            format!("下载 manifest 失败：{}", curl_error_hint(out.status.code())),
             String::from_utf8_lossy(&out.stderr).to_string(),
         ));
     }
@@ -1060,7 +1063,10 @@ pub async fn refresh_manifest(
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.push_event(
         "SUCCESS",
-        format!("在线清单已刷新：{} 个板型", m.board_count),
+        format!(
+            "在线清单已刷新：{} 个板型（线路：{}）",
+            m.board_count, mirror.name
+        ),
     );
     Ok(m)
 }
@@ -1105,6 +1111,7 @@ pub async fn download_manifest_variant(
     state: State<'_, AppState>,
     board_id: String,
     variant_name: String,
+    mirror_id: Option<String>,
 ) -> Result<Snapshot, GateError> {
     let m = manifest::load();
     let board = m
@@ -1158,6 +1165,8 @@ pub async fn download_manifest_variant(
             "命中本地缓存，正在校验已有文件…",
         );
     } else {
+        let mirror = crate::github_mirror::resolve(mirror_id.as_deref(), &variant.url)?;
+        let mirror_url = crate::github_mirror::build_url(mirror, &variant.url);
         let part = download_dir.join(format!("{}.part", variant.name));
         emit_variant_progress(
             &app,
@@ -1166,12 +1175,12 @@ pub async fn download_manifest_variant(
             0,
             total,
             "starting",
-            "开始下载…",
+            format!("开始下载…（线路：{}）", mirror.name),
         );
         let mut cmd = new_command(&curl_path());
         cmd.args(["-fsSL", "--max-time", "600", "-o"])
             .arg(&part)
-            .arg(&variant.url);
+            .arg(&mirror_url);
         let out = match run_with_timeout_progress(cmd, Duration::from_secs(660), &part, |bytes| {
             let downloaded = bytes.min(total);
             let pct = downloaded
@@ -1333,6 +1342,26 @@ pub fn open_download_directory() -> Result<String, GateError> {
         GateError::with_detail("open_directory_failed", "无法打开下载目录", e.to_string())
     })?;
     Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), GateError> {
+    let allowed = url == "https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest"
+        || url.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/");
+    if !allowed {
+        return Err(GateError::new(
+            "url_rejected",
+            "仅允许打开本项目的 GitHub Release 页面",
+        ));
+    }
+    Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| GateError::with_detail("open_url_failed", "无法打开浏览器", e.to_string()))?;
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
