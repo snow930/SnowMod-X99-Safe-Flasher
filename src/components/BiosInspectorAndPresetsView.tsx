@@ -75,8 +75,8 @@ const QUICK_GROUPS: { title: string; subtitle: string; keys: string[] }[] = [
     ],
   },
   {
-    title: '鸡血超频与负压 (A134C001 / PL1 / PL2)',
-    subtitle: '全核睿频解锁、Overclocking Lock、倍频与 IA/CLR/SA 负压偏移',
+    title: '鸡血超频与负压 (A134C001 / PL1 / PL2 / SVID)',
+    subtitle: '全核睿频解锁、Overclocking Lock、倍频、IA/CLR/SA 负压偏移、PL1 时间窗口与 SVID 调压通信',
     keys: [
       'oc_feature',
       'oc_lock',
@@ -91,8 +91,10 @@ const QUICK_GROUPS: { title: string; subtitle: string; keys: string[] }[] = [
       'sa_volt_prefix',
       'pl1_en',
       'pl1_watts',
+      'pl1_time_window',
       'pl2_en',
       'pl2_watts',
+      'svid_support',
     ],
   },
   {

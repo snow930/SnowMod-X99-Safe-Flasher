@@ -34,8 +34,10 @@ fn quick_key_list() -> &'static [&'static str] {
         "sa_volt_prefix",
         "pl1_en",
         "pl1_watts",
+        "pl1_time_window",
         "pl2_en",
         "pl2_watts",
+        "svid_support",
         "cpu_c_state",
         "pkg_c_limit",
         "cpu_c3",
@@ -1415,6 +1417,20 @@ fn match_quick_key(key: &str, c: &IfrControl) -> bool {
                 && ((help1 == "short dur pwr limit" || eng_l == "short dur pwr limit")
                     || title_l.contains("短期功耗限制 (pl2)"))
         }
+        "pl1_time_window" => {
+            is_intel
+                && (help1 == "long dur time window"
+                    || eng_l == "long dur time window"
+                    || hay.contains("long dur time window")
+                    || title_l.contains("长期功耗时间窗口"))
+        }
+        "svid_support" => {
+            is_intel
+                && (help1 == "svid support"
+                    || eng_l == "svid support"
+                    || hay.contains("svid support")
+                    || title_l.contains("svid"))
+        }
         "cpu_c_state" => {
             is_intel
                 && (help1 == "cpu c state" || eng_l == "cpu c state" || title_l == "cpu c 状态")
@@ -1642,6 +1658,7 @@ fn preset_control_value(c: &IfrControl, key: &str, compat: bool) -> Option<u32> 
             }
             "core_volt_mv" | "clr_volt_mv" | "sa_volt_mv" => choose_numeric(c, &[0]),
             "pl1_watts" | "pl2_watts" => choose_numeric(c, &[0]),
+            "pl1_time_window" => choose_numeric(c, &[56]),
             _ => choose_numeric(c, &[ifr_default_value(c), 0]),
         };
     }
@@ -1713,6 +1730,7 @@ fn preset_control_value(c: &IfrControl, key: &str, compat: bool) -> Option<u32> 
             }
         }
         "pl1_en" | "pl2_en" => choose_option(c, &["禁用", "disabled", "disable"]),
+        "svid_support" => choose_option(c, &["启用", "enabled", "enable"]),
         "cpu_c_state" => choose_option(c, &["启用", "enabled", "enable"]),
         "pkg_c_limit" => {
             if compat {
@@ -2828,6 +2846,12 @@ mod tests {
         let core_prefix = control_by_key(&info, "core_volt_prefix");
         assert_eq!(core_prefix.var_offset, 0x1646);
         assert_eq!(core_prefix.title, "偏移符号");
+        let pl1_time_window = control_by_key(&info, "pl1_time_window");
+        assert_eq!(pl1_time_window.varstore, "IntelSetup");
+        assert_eq!(pl1_time_window.var_offset, 0x13B8);
+        let svid_support = control_by_key(&info, "svid_support");
+        assert_eq!(svid_support.varstore, "IntelSetup");
+        assert_eq!(svid_support.var_offset, 0x168D);
         // Every X99 quick-control matcher key that exists in this ROM should be
         // discovered dynamically (quiet_boot is absent from this particular IFR).
         for key in [
@@ -2851,8 +2875,10 @@ mod tests {
             "sa_volt_prefix",
             "pl1_en",
             "pl1_watts",
+            "pl1_time_window",
             "pl2_en",
             "pl2_watts",
+            "svid_support",
             "cpu_c_state",
             "pkg_c_limit",
             "cpu_c3",
