@@ -216,6 +216,27 @@ fn read_cpu_registry_info() -> CpuRegistryInfo {
     CpuRegistryInfo::default()
 }
 
+/// Verdict for the `bios_zero == Some(false)` branch.
+///
+/// The registry values only describe the microcode revision Windows recorded; they
+/// are NOT a measurement of the MSR 0x8B gate that A134C001 reads once during DXE.
+/// On a cold boot the gate can pass (ucode == 0) and write the turbo ratios before
+/// Windows later loads its 0x306F2 microcode — the measured all-core turbo stays
+/// unlocked. So never return an `error` here; ask for the 2-second turbo test.
+pub fn microcode_loaded_verdict(bios_str: &str, live_str: &str) -> (&'static str, String, String) {
+    (
+        "warn",
+        format!(
+            "微码读数非零（BIOS {} / 系统 {}）· 以全核睿频实测为准",
+            bios_str, live_str
+        ),
+        format!(
+            "注册表微码读数非零不等于鸡血一定失效：A134C001 的 0x306F2 门控只在开机 DXE 阶段读一次 MSR 0x8B。冷启时 BIOS 无 0x306F2，门控先通过并写入倍频后，Windows 再加载 {} 微码也抹不掉已生效的倍频（可实测跑出全核 3.3 GHz 级拉升）。请先点「测全核睿频 (2s)」验证：有拉升即鸡血已生效；若实测无拉升，再确认固件是否已移除 0x306F2 并「启用微码安全旁路」重启后再测。",
+            live_str
+        ),
+    )
+}
+
 pub fn inspect_microcode_status(just_changed: bool) -> MicrocodeStatus {
     let reg = read_cpu_registry_info();
     let sig_num = parse_cpuid_signature(&reg.identifier);
@@ -325,18 +346,13 @@ pub fn inspect_microcode_status(just_changed: bool) -> MicrocodeStatus {
             (
                 "warn",
                 format!("BIOS 已删微码，但被 Windows 覆盖为 {}", live_str),
-                "点击右侧「启用微码安全旁路」并重启后即可恢复 0x00 鸡血状态。".to_string(),
+                format!("注册表显示 Windows 已加载微码（{}）。门控只在 DXE 阶段读一次 MSR 0x8B：冷启若已通过，倍频早已写入，实测仍可能看到全核拉升 → 先点「测全核睿频 (2s)」确认；若已掉速，点击「启用微码安全旁路」并重启即可恢复 0x00 微码状态。", live_str),
                 "ENABLE_BYPASS",
             )
         }
     } else if bios_zero == Some(false) {
-        (
-                "error",
-                format!("BIOS 固件仍在加载微码（BIOS {} / 系统 {}）", bios_str, live_str),
-                "当前 BIOS 未清除 0x306F2 微码，仅旁路 Windows 无效；请先刷入已移除 0x306F2 的 SnowMod 固件。"
-                    .to_string(),
-                "NONE",
-            )
+        let (level, title, detail) = microcode_loaded_verdict(bios_str, live_str);
+        (level, title, detail, "NONE")
     } else {
         (
             "info",
@@ -695,6 +711,16 @@ mod tests {
             Some(0x4F)
         );
         assert_eq!(parse_microcode_rev_bytes(&[1, 2]), None);
+    }
+
+    #[test]
+    fn loaded_microcode_reading_is_warning_not_error() {
+        let (level, title, detail) = microcode_loaded_verdict("0x44", "0x44");
+        assert_eq!(level, "warn");
+        assert!(title.contains("实测"));
+        assert!(detail.contains("DXE"));
+        assert!(detail.contains("3.3 GHz"));
+        assert!(!detail.contains("未清除 0x306F2 微码"));
     }
 
     #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
