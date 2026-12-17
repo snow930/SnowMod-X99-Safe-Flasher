@@ -11,11 +11,18 @@ import type {
   RuntimeEnvStatus,
   SetupEditRequest,
   TurboSampleResult,
+  VariantDownloadProgress,
 } from '../types/session';
 
 interface TauriGlobal {
   core?: {
     invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  event?: {
+    listen: <T>(
+      event: string,
+      handler: (event: { payload: T }) => void
+    ) => Promise<() => void>;
   };
 }
 
@@ -121,6 +128,15 @@ export async function invokeRefreshManifest(url: string): Promise<Manifest> {
 
 export async function invokeDownloadVariant(boardId: string, variantName: string): Promise<FlasherSnapshot> {
   return requireInvoke()<FlasherSnapshot>('download_manifest_variant', { boardId, variantName });
+}
+
+export async function listenVariantDownloadProgress(
+  handler: (progress: VariantDownloadProgress) => void
+): Promise<() => void> {
+  const w = window as unknown as { __TAURI__?: TauriGlobal };
+  const listen = w.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  return listen<VariantDownloadProgress>('variant-download-progress', (event) => handler(event.payload));
 }
 
 export async function invokePickImageFile(): Promise<string | null> {

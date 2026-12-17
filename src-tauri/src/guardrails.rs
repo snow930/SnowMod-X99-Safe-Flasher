@@ -18,7 +18,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{Emitter, State};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -128,6 +128,74 @@ pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Ou
         stdout,
         stderr,
     })
+}
+
+fn run_with_timeout_progress(
+    mut cmd: Command,
+    timeout: Duration,
+    progress_path: &Path,
+    mut on_progress: impl FnMut(u64),
+) -> Result<Output, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("启动子进程失败: {}", e))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let mut last_bytes: Option<u64> = None;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("子进程执行超时，已强制终止".to_string());
+                }
+                let bytes = fs::metadata(progress_path).map(|m| m.len()).unwrap_or(0);
+                if last_bytes != Some(bytes) {
+                    last_bytes = Some(bytes);
+                    on_progress(bytes);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("等待子进程失败: {}", e)),
+        }
+    };
+
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn curl_error_hint(code: Option<i32>) -> &'static str {
+    match code {
+        Some(6) => "域名解析失败，请检查网络连接或 DNS 设置后重试。",
+        Some(7) => "无法连接到下载服务器，请检查网络连接或代理设置后重试。",
+        Some(22) => "服务器返回 HTTP 错误（链接可能已失效，或 GitHub 访问受限）。",
+        Some(28) => "下载超时，请检查网络速度后重试。",
+        Some(35) => "TLS/SSL 握手失败，请检查系统时间或网络环境。",
+        Some(56) => "接收数据失败（连接中断），请重试。",
+        _ => "请检查网络连接后重试。",
+    }
 }
 
 fn run_hidden_powershell(script: &str) -> Result<String, String> {
@@ -983,9 +1051,43 @@ pub async fn refresh_manifest(
     Ok(m)
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantDownloadProgress {
+    pub board_id: String,
+    pub variant_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub phase: String,
+    pub message: String,
+}
+
+fn emit_variant_progress(
+    app: &tauri::AppHandle,
+    board_id: &str,
+    variant_name: &str,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    phase: &str,
+    message: impl Into<String>,
+) {
+    let _ = app.emit(
+        "variant-download-progress",
+        VariantDownloadProgress {
+            board_id: board_id.to_string(),
+            variant_name: variant_name.to_string(),
+            downloaded_bytes,
+            total_bytes,
+            phase: phase.to_string(),
+            message: message.into(),
+        },
+    );
+}
+
 /// Download a manifest variant into the content-addressed cache, verify sha256, bind as artifact.
 #[tauri::command]
 pub async fn download_manifest_variant(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     board_id: String,
     variant_name: String,
@@ -1019,6 +1121,7 @@ pub async fn download_manifest_variant(
         ));
     }
 
+    let total = variant.size;
     let cache_dir = data_root()
         .join("cache")
         .join("sha256")
@@ -1033,26 +1136,123 @@ pub async fn download_manifest_variant(
                 && bytes.len() as u64 == variant.size;
         }
     }
-    if !usable {
+    if usable {
+        emit_variant_progress(
+            &app,
+            &board_id,
+            &variant_name,
+            total,
+            total,
+            "verifying",
+            "命中本地缓存，正在校验已有文件…",
+        );
+    } else {
         let part = cache_dir.join(format!("{}.part", variant.name));
+        emit_variant_progress(
+            &app,
+            &board_id,
+            &variant_name,
+            0,
+            total,
+            "starting",
+            "开始下载…",
+        );
         let mut cmd = new_command(&curl_path());
         cmd.args(["-fsSL", "--max-time", "600", "-o"])
             .arg(&part)
             .arg(&variant.url);
-        let out = run_with_timeout(cmd, Duration::from_secs(660))
-            .map_err(|e| GateError::with_detail("variant_download_failed", "下载固件失败", e))?;
+        let out = match run_with_timeout_progress(cmd, Duration::from_secs(660), &part, |bytes| {
+            let downloaded = bytes.min(total);
+            let pct = downloaded
+                .saturating_mul(100)
+                .checked_div(total)
+                .unwrap_or(0);
+            emit_variant_progress(
+                &app,
+                &board_id,
+                &variant_name,
+                downloaded,
+                total,
+                "downloading",
+                format!("正在下载 {} / {}（{}%）", downloaded, total, pct),
+            );
+        }) {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                emit_variant_progress(
+                    &app,
+                    &board_id,
+                    &variant_name,
+                    0,
+                    total,
+                    "error",
+                    format!("下载失败：{}", e),
+                );
+                return Err(GateError::with_detail(
+                    "variant_download_failed",
+                    "下载固件失败",
+                    e,
+                ));
+            }
+        };
         if !out.status.success() {
             let _ = fs::remove_file(&part);
+            let hint = curl_error_hint(out.status.code());
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            let detail = if stderr.trim().is_empty() {
+                format!("curl 退出码 {:?}", out.status.code())
+            } else {
+                format!("curl 退出码 {:?} · {}", out.status.code(), stderr.trim())
+            };
+            let msg = format!("下载固件失败：{}", hint);
+            emit_variant_progress(
+                &app,
+                &board_id,
+                &variant_name,
+                0,
+                total,
+                "error",
+                msg.clone(),
+            );
             return Err(GateError::with_detail(
                 "variant_download_failed",
-                "下载固件失败",
-                String::from_utf8_lossy(&out.stderr).to_string(),
+                msg,
+                detail,
             ));
         }
-        let bytes = fs::read(&part)
-            .map_err(|e| GateError::with_detail("cache_io", "读取下载文件失败", e.to_string()))?;
+        emit_variant_progress(
+            &app,
+            &board_id,
+            &variant_name,
+            total,
+            total,
+            "verifying",
+            "下载完成，正在校验 SHA-256…",
+        );
+        let bytes = fs::read(&part).map_err(|e| {
+            emit_variant_progress(
+                &app,
+                &board_id,
+                &variant_name,
+                0,
+                total,
+                "error",
+                format!("下载失败：读取下载文件失败（{}）", e),
+            );
+            GateError::with_detail("cache_io", "读取下载文件失败", e.to_string())
+        })?;
         if compute_bytes_sha256(&bytes) != variant.sha256 {
             let _ = fs::remove_file(&part);
+            emit_variant_progress(
+                &app,
+                &board_id,
+                &variant_name,
+                0,
+                total,
+                "error",
+                "下载失败：固件 SHA-256 与 manifest 不一致，已丢弃",
+            );
             return Err(GateError::new(
                 "variant_sha_mismatch",
                 "下载的固件 SHA-256 与 manifest 不一致，已丢弃",
@@ -1060,6 +1260,15 @@ pub async fn download_manifest_variant(
         }
         if bytes.len() as u64 != variant.size {
             let _ = fs::remove_file(&part);
+            emit_variant_progress(
+                &app,
+                &board_id,
+                &variant_name,
+                0,
+                total,
+                "error",
+                "下载失败：固件大小与 manifest 不一致，已丢弃",
+            );
             return Err(GateError::new(
                 "variant_size_mismatch",
                 "下载的固件大小与 manifest 不一致，已丢弃",
@@ -1084,7 +1293,18 @@ pub async fn download_manifest_variant(
             &view.sha256[..16]
         ),
     );
-    Ok(s.snapshot())
+    let snap = s.snapshot();
+    drop(s);
+    emit_variant_progress(
+        &app,
+        &board_id,
+        &variant_name,
+        total,
+        total,
+        "done",
+        format!("下载完成，已通过 SHA-256 校验并绑定：{}", view.file_name),
+    );
+    Ok(snap)
 }
 
 #[cfg(target_os = "windows")]

@@ -22,6 +22,7 @@ import {
   invokeSetFlashMode,
   invokeSetMicrocodeBypass,
   isNativeTauriRuntime,
+  listenVariantDownloadProgress,
 } from './services/tauriBridge';
 import type {
   FlasherSnapshot,
@@ -30,6 +31,7 @@ import type {
   MicrocodeStatus,
   RuntimeEnvStatus,
   TurboSampleResult,
+  VariantDownloadProgress,
 } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
@@ -133,6 +135,7 @@ export default function App() {
   const [env, setEnv] = useState<RuntimeEnvStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GateError | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<VariantDownloadProgress | null>(null);
   const [fwPath, setFwPath] = useState('');
   const [typedFid, setTypedFid] = useState('');
   const [powerConfirmed, setPowerConfirmed] = useState(false);
@@ -212,6 +215,25 @@ export default function App() {
   }, [handleProbeHardware]);
 
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listenVariantDownloadProgress((progress) => {
+      if (!disposed) setDownloadProgress(progress);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // 旧版运行时没有 event API 时静默降级：仍可看到 busy 文案
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     const path = snap?.artifact?.path;
     if (!path) return;
     setWorkbenchRomPath((prev) => (!prev || prev === path ? path : prev));
@@ -230,6 +252,9 @@ export default function App() {
     )
     .sort((a, b) => Number(isSameFid(b.fid)) - Number(isSameFid(a.fid)));
   const selectedBoard = manifest?.boards.find((b) => b.id === selectedBoardId) ?? null;
+  const downloadPercent = downloadProgress
+    ? Math.min(100, Math.round((downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes)) * 100))
+    : 0;
 
   const handleRefreshManifest = async () => {
     setBusy('正在刷新在线清单…');
@@ -316,6 +341,43 @@ export default function App() {
       setError(asGateError(e));
     }
   };
+
+  const handleDownloadVariant = useCallback(async (boardId: string, variantName: string, totalBytes: number) => {
+    setError(null);
+    setBusy('正在下载并校验 ' + variantName + '…');
+    setDownloadProgress({
+      boardId,
+      variantName,
+      downloadedBytes: 0,
+      totalBytes,
+      phase: 'starting',
+      message: '准备开始下载…',
+    });
+    try {
+      setSnap(await invokeDownloadVariant(boardId, variantName));
+      setDownloadProgress({
+        boardId,
+        variantName,
+        downloadedBytes: totalBytes,
+        totalBytes,
+        phase: 'done',
+        message: '下载完成，已通过 SHA-256 校验并绑定',
+      });
+    } catch (e) {
+      const gate = asGateError(e);
+      setError(gate);
+      setDownloadProgress({
+        boardId,
+        variantName,
+        downloadedBytes: 0,
+        totalBytes,
+        phase: 'error',
+        message: gate.message + (gate.detail ? '：' + gate.detail : ''),
+      });
+    } finally {
+      setBusy(null);
+    }
+  }, []);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -556,6 +618,53 @@ export default function App() {
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <h2 className="text-sm font-semibold">02 · 选择目标固件（在线库 / 本地文件）</h2>
+              {downloadProgress && (
+                <div
+                  className={
+                    'mt-3 rounded-md border px-3 py-2 text-xs ' +
+                    (downloadProgress.phase === 'error'
+                      ? 'border-red-300 bg-red-50 text-red-900'
+                      : downloadProgress.phase === 'done'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                        : 'border-blue-300 bg-blue-50 text-blue-900')
+                  }
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      {downloadProgress.phase === 'error'
+                        ? '下载失败'
+                        : downloadProgress.phase === 'done'
+                          ? '下载完成'
+                          : '下载进度'}
+                      ：{downloadProgress.variantName}
+                    </span>
+                    {(downloadProgress.phase === 'downloading' || downloadProgress.phase === 'verifying') && (
+                      <span className="font-mono">
+                        {formatBytes(downloadProgress.downloadedBytes)} / {formatBytes(downloadProgress.totalBytes)} · {downloadPercent}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded bg-white/70">
+                    <div
+                      className={
+                        'h-full ' +
+                        (downloadProgress.phase === 'error'
+                          ? 'bg-red-500'
+                          : downloadProgress.phase === 'done'
+                            ? 'bg-emerald-600'
+                            : 'bg-blue-600')
+                      }
+                      style={{ width: downloadProgress.phase === 'error' ? '100%' : downloadPercent + '%' }}
+                    />
+                  </div>
+                  <div className="mt-1">{downloadProgress.message}</div>
+                  {downloadProgress.phase === 'error' && (
+                    <div className="mt-1 text-[11px] font-medium">
+                      请检查网络连接后重试；若仍失败，可点击「选择本地固件…」手动选择已下载好的固件文件。
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="mt-3 rounded-md border border-blue-200 bg-blue-50/40 p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold">官方固件库</span>
@@ -608,7 +717,7 @@ export default function App() {
                               key={variant.name}
                               type="button"
                               disabled={!!busy}
-                              onClick={() => run('正在下载并校验 ' + variant.name + '…', () => invokeDownloadVariant(selectedBoard.id, variant.name))}
+                              onClick={() => handleDownloadVariant(selectedBoard.id, variant.name, variant.size)}
                               className="flex flex-col items-start rounded-md border border-blue-200 bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50"
                             >
                               <div className="flex w-full flex-wrap items-center justify-between gap-1.5">

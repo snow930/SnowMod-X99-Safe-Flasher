@@ -122,6 +122,15 @@ export interface Manifest {
   boards: ManifestBoard[];
 }
 
+export interface VariantDownloadProgress {
+  boardId: string;
+  variantName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  phase: 'starting' | 'downloading' | 'verifying' | 'done' | 'error' | string;
+  message: string;
+}
+
 export interface MicrocodeStatus {
   cpuIdentifier: string;
   cpuidSignature: string | null;
