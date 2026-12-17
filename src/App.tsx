@@ -160,6 +160,7 @@ export default function App() {
   const [workbenchRomPath, setWorkbenchRomPath] = useState('');
   const [isProbing, setIsProbing] = useState(false);
   const didAutoProbeRef = useRef(false);
+  const [flashStep, setFlashStep] = useState(0);
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
@@ -263,6 +264,25 @@ export default function App() {
     if (!path) return;
     setWorkbenchRomPath((prev) => (!prev || prev === path ? path : prev));
   }, [snap?.artifact?.path]);
+
+  useEffect(() => {
+    const stage = snap?.stage;
+    if (!stage) return;
+    const map: Record<string, number> = {
+      new: 0,
+      probed: 1,
+      artifactBound: 2,
+      backupVerified: 3,
+      armed: 3,
+      complete: 4,
+      failed: 4,
+    };
+    if (typeof map[stage] === 'number') setFlashStep(map[stage]);
+  }, [snap?.stage]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [flashStep]);
 
   const probe = snap?.probe ?? null;
   const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
@@ -527,15 +547,25 @@ export default function App() {
         {activeTab === 'flash' ? (
           <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {STEP_NAMES.map((name, i) => (
-                  <div
+                  <button
                     key={name}
-                    className={'rounded-md px-3 py-1.5 text-xs font-medium ' + (stepReached(snap, i) ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500')}
+                    type="button"
+                    onClick={() => setFlashStep(i)}
+                    className={
+                      'rounded-md px-3 py-1.5 text-xs font-medium transition-colors ' +
+                      (flashStep === i
+                        ? 'bg-blue-700 text-white shadow-sm'
+                        : stepReached(snap, i)
+                          ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          : 'bg-slate-100 text-slate-500 hover:bg-slate-200')
+                    }
                   >
-                    {stepReached(snap, i) ? '✓ ' : '○ '}{name}
-                  </div>
+                    {flashStep === i ? '● ' : stepReached(snap, i) ? '✓ ' : '○ '}{name}
+                  </button>
                 ))}
+                <span className="ml-auto text-[11px] text-slate-400">点击步骤可切换页面</span>
               </div>
               {busy && !isProbing ? (
                 <div className="mt-3 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-center">
@@ -553,6 +583,8 @@ export default function App() {
             {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
 
             {snap && (
+              <>
+            {flashStep === 0 && (
               <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
@@ -593,8 +625,11 @@ export default function App() {
                         <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
                           CPUID {microcode.cpuidSignature ?? '未知'}
                         </span>
-                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
-                          BIOS 微码 {microcode.biosMicrocodeRev ?? '未知'}
+                        <span
+                          className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200"
+                          title="Windows 注册表 Previous Update Revision：上次记录值，不是 MSR 0x8B 实测，也不代表 BIOS 固件里还含 0x306F2"
+                        >
+                          上次记录微码 {microcode.biosMicrocodeRev ?? '未知'}
                         </span>
                         <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
                           系统实时微码 {microcode.liveMicrocodeRev ?? '未知'}
@@ -604,6 +639,9 @@ export default function App() {
                         </span>
                       </div>
                       <p className="text-slate-700">{microcode.verdictDetail}</p>
+                      <p className="text-[11px] text-slate-500">
+                        微码读数是 Windows 注册表记录值，不是 A134C001 0x306F2 门控的实测：冷启时门控可能已先通过并写入倍频，之后 Windows 再加载微码也不影响已生效的鸡血。是否已鸡血请以「测全核睿频 (2s)」的实测结果为准。
+                      </p>
                       {microcode.needsReboot && (
                         <p className="font-medium text-amber-800">提示：系统微码策略变更需重启 Windows 后生效。</p>
                       )}
@@ -656,10 +694,15 @@ export default function App() {
                   {turboSample && (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[11px]">
                       <span className={turboSample.likelyUnlocked ? 'font-medium text-emerald-800' : 'font-medium text-slate-700'}>
-                        {turboSample.summary}
+                        {turboSample.likelyUnlocked ? '实测优先：' : ''}{turboSample.summary}
                       </span>
                       <span className="font-mono text-slate-400">实测于 {turboSample.sampledAt}</span>
                     </div>
+                  )}
+                  {turboSample?.likelyUnlocked && microcode.verdictLevel !== 'ok' && (
+                    <p className="mt-1 text-[11px] font-medium text-emerald-800">
+                      实测全核睿频已拉升 → 鸡血已生效（即使微码读数非零）；上方的微码读数是注册表记录，不是门控判据。
+                    </p>
                   )}
                 </div>
               )}
@@ -671,6 +714,11 @@ export default function App() {
               )}
             </section>
 
+              </>
+            )}
+
+            {flashStep === 1 && (
+              <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <h2 className="text-sm font-semibold">02 · 选择目标固件（在线库 / 本地文件）</h2>
               {downloadProgress && (
@@ -875,6 +923,11 @@ export default function App() {
               )}
             </section>
 
+              </>
+            )}
+
+            {flashStep === 2 && (
+              <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold">03 · 备份当前 BIOS（双次校验防坏读）</h2>
@@ -894,6 +947,11 @@ export default function App() {
               ) : <p className="mt-2 text-xs text-slate-500">未执行。请先完成只读硬件检测（读取 SPI 需右键以管理员身份运行）。</p>}
             </section>
 
+              </>
+            )}
+
+            {flashStep === 3 && (
+              <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
               <h2 className="text-sm font-semibold">04 · 刷写前安全检查与执行</h2>
               <ul className="mt-2 divide-y divide-slate-100">
@@ -955,14 +1013,44 @@ export default function App() {
               )}
             </section>
 
+              </>
+            )}
+
+            {flashStep === 4 && (
+              <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">操作日志</h2>
+              <h2 className="text-sm font-semibold">05 · 刷写结果与操作日志</h2>
               <ul className="mt-2 space-y-1 text-xs">
                 {snap.events.slice().reverse().map((e, i) => (
                   <li key={i}><span className="font-mono text-slate-400">{e.time}</span> <span className="font-semibold">{EVENT_LEVEL_LABEL[e.level] ?? e.level}</span> · {e.message}</li>
                 ))}
               </ul>
             </section>
+
+              </>
+            )}
+
+            <div className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-sm backdrop-blur">
+              <button
+                type="button"
+                onClick={() => setFlashStep((s) => Math.max(0, s - 1))}
+                disabled={flashStep === 0}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                ← 上一步
+              </button>
+              <span className="font-medium text-slate-600">
+                第 {flashStep + 1} / {STEP_NAMES.length} 步 · {STEP_NAMES[flashStep]}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFlashStep((s) => Math.min(STEP_NAMES.length - 1, s + 1))}
+                disabled={flashStep === STEP_NAMES.length - 1}
+                className="rounded-md bg-blue-700 px-2.5 py-1 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+              >
+                下一步 →
+              </button>
+            </div>
 
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>

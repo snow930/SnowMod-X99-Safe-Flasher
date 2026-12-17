@@ -402,6 +402,11 @@ export default function BiosInspectorAndPresetsView({
   const [result, setResult] = useState<BiosModifyResult | null>(null);
   const [bindingResult, setBindingResult] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [infoPage, setInfoPage] = useState<'info' | 'setup'>('info');
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [infoPage]);
 
   useEffect(() => {
     setPathDraft(romPath);
@@ -912,7 +917,36 @@ export default function BiosInspectorAndPresetsView({
         </div>
       )}
 
-      {romInfo && (
+      <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white/95 p-2 text-xs shadow-sm backdrop-blur">
+        <span className="px-1 text-slate-500">页面</span>
+        <button
+          type="button"
+          onClick={() => setInfoPage('info')}
+          className={
+            'rounded-md px-3 py-1.5 font-medium transition-colors ' +
+            (infoPage === 'info'
+              ? 'bg-blue-700 text-white shadow-sm'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200')
+          }
+        >
+          {infoPage === 'info' ? '● ' : '○ '}① 本地 BIOS 固件信息
+        </button>
+        <button
+          type="button"
+          onClick={() => setInfoPage('setup')}
+          className={
+            'rounded-md px-3 py-1.5 font-medium transition-colors ' +
+            (infoPage === 'setup'
+              ? 'bg-blue-700 text-white shadow-sm'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200')
+          }
+        >
+          {infoPage === 'setup' ? '● ' : '○ '}② 各项菜单预设与修改
+        </button>
+        <span className="ml-auto text-[11px] text-slate-400">点击页面切换 · 不再一页到底</span>
+      </div>
+
+      {infoPage === 'info' && romInfo && (
         <section className="rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">1 · 本地 BIOS 固件信息</h2>
@@ -1178,7 +1212,7 @@ export default function BiosInspectorAndPresetsView({
         </section>
       )}
 
-      {setupData && (
+      {infoPage === 'setup' && setupData && (
         <section className="rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1513,7 +1547,7 @@ export default function BiosInspectorAndPresetsView({
         </section>
       )}
 
-      {setupWarnings.length > 0 && (
+      {infoPage === 'setup' && setupWarnings.length > 0 && (
         <section className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           <div className="flex items-center gap-1.5 font-semibold">
             <Info className="h-4 w-4" /> 解析提示
