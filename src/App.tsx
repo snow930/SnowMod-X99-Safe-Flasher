@@ -282,7 +282,8 @@ export default function App() {
     if (!stage) return;
     const map: Record<string, number> = {
       new: 0,
-      probed: 1,
+      // 只读检测完成后停在 01 首页，不自动跳到 02 固件校验
+      probed: 0,
       artifactBound: 2,
       backupVerified: 3,
       armed: 3,
