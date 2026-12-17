@@ -178,6 +178,49 @@ fn new_fpt_command(fpt_path: &Path) -> Command {
     c
 }
 
+/// FPTW64 9.x 对单个参数有 128 字符上限：超过就会打印帮助并报
+/// `Error 200: Invalid parameter value specified by user`。
+/// 传给 FPTW64 的文件路径因此一律用相对其工作目录（bin\\）的短相对路径。
+fn fpt_short_arg_path(fpt_path: &Path, target: &Path) -> String {
+    let base = fpt_path.parent().unwrap_or_else(|| Path::new("."));
+    if let Some(rel) = relative_path_from(base, target) {
+        let s = rel.to_string_lossy().into_owned();
+        if s.chars().count() <= 120 {
+            return s;
+        }
+    }
+    target.to_string_lossy().into_owned()
+}
+
+fn relative_path_from(from_dir: &Path, to: &Path) -> Option<PathBuf> {
+    let from: Vec<_> = from_dir.components().collect();
+    let to: Vec<_> = to.components().collect();
+    if from.is_empty() || to.is_empty() {
+        return None;
+    }
+    let mut same = 0usize;
+    while same < from.len()
+        && same < to.len()
+        && from[same]
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&to[same].as_os_str().to_string_lossy())
+    {
+        same += 1;
+    }
+    if same == 0 {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for _ in same..from.len() {
+        rel.push("..");
+    }
+    for c in &to[same..] {
+        rel.push(c.as_os_str());
+    }
+    Some(rel)
+}
+
 /// Runs a child process with a hard timeout. `Command::output()` alone would wait forever.
 pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Output, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -985,7 +1028,9 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
             let dump = probe_dir.join("current_bios.bin");
             let _ = fs::remove_file(&dump);
             let mut c2 = new_fpt_command(&fpt_path);
-            c2.arg("-D").arg(&dump).arg("-BIOS");
+            c2.arg("-D")
+                .arg(fpt_short_arg_path(&fpt_path, &dump))
+                .arg("-BIOS");
             emit_operation_progress(
                 &app_for_job,
                 "probe",
@@ -1271,9 +1316,11 @@ pub async fn backup_original_bios(
         let tag = if is_full { "full" } else { "orig" };
         let dump_a = bak_dir.join(format!("{}_{}_{}.bin", prefix_for_job, tag, stamp));
         let dump_b = bak_dir.join(format!("{}_{}_{}_verify.bin", prefix_for_job, tag, stamp));
+        let dump_a_arg = fpt_short_arg_path(&fpt_path, &dump_a);
+        let dump_b_arg = fpt_short_arg_path(&fpt_path, &dump_b);
 
         let mut ca = new_fpt_command(&fpt_path);
-        ca.arg("-D").arg(&dump_a);
+        ca.arg("-D").arg(&dump_a_arg);
         if !is_full {
             ca.arg("-BIOS");
         }
@@ -1320,7 +1367,7 @@ pub async fn backup_original_bios(
         }
 
         let mut cb = new_fpt_command(&fpt_path);
-        cb.arg("-D").arg(&dump_b);
+        cb.arg("-D").arg(&dump_b_arg);
         if !is_full {
             cb.arg("-BIOS");
         }
@@ -1420,7 +1467,7 @@ pub async fn backup_original_bios(
                 dump_a.display(),
                 hash_a,
                 fpt_dir_str,
-                dump_a.display(),
+                dump_a_arg,
                 fpt_flag
             );
             if fs::write(&bat_file, bat_content).is_ok() {
@@ -1659,9 +1706,10 @@ pub async fn execute_guarded_flash(
                 ));
             }
 
+            let flash_arg = fpt_short_arg_path(&fpt_path, Path::new(&artifact.path));
             let mut cmd = new_fpt_command(&fpt_path);
-            cmd.arg("-F").arg(&artifact.path);
-            let mut command_line = format!("{} -F \"{}\"", fpt_path.display(), artifact.path);
+            cmd.arg("-F").arg(&flash_arg);
+            let mut command_line = format!("{} -F \"{}\"", fpt_path.display(), flash_arg);
             if flash_mode != "FULL" {
                 cmd.arg("-BIOS");
                 command_line.push_str(" -BIOS");
@@ -1722,7 +1770,7 @@ pub async fn execute_guarded_flash(
                     Local::now().format("%Y%m%d_%H%M%S")
                 ));
                 let mut vc = new_fpt_command(&fpt_path);
-                vc.arg("-D").arg(&vpath);
+                vc.arg("-D").arg(fpt_short_arg_path(&fpt_path, &vpath));
                 if flash_mode != "FULL" {
                     vc.arg("-BIOS");
                 }
@@ -2654,5 +2702,16 @@ FPT Operation Passed
     fn semver_compare_works() {
         assert!(parse_semver_tuple("v0.3.1").unwrap() > parse_semver_tuple("0.3.0").unwrap());
         assert_eq!(parse_semver_tuple("v0.3.0"), parse_semver_tuple("0.3.0"));
+    }
+
+    #[test]
+    fn fpt_short_arg_path_keeps_file_args_under_128_chars() {
+        let fpt = Path::new("C:\\a\\bin\\FPTW64.exe");
+        let dump = Path::new("C:\\a\\bak\\G3X99916_orig_20261217_165007.bin");
+        assert_eq!(
+            fpt_short_arg_path(fpt, dump),
+            "..\\bak\\G3X99916_orig_20261217_165007.bin"
+        );
+        assert!(fpt_short_arg_path(fpt, dump).len() < 128);
     }
 }
