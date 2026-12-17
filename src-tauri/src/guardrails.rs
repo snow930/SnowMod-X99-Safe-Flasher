@@ -32,9 +32,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FPT_TIMEOUT: Duration = Duration::from_secs(180);
 const OFFICIAL_FPTW64_SHA256: &str =
     "b7e942e903f5f6bba84c3e9294edc8cc097c1173ca249a41a4cca1ab9e15a697";
-/// 公开的“最新版本”元数据（放在公开的 SnowMod-X99BIOS 仓库；本仓库为私有，匿名 GitHub API 会 404）。
-const LATEST_RELEASE_META_URL: &str =
-    "https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/common/snowmod-helper-latest.json";
 
 struct FlashFlagGuard<'a>(&'a AtomicBool);
 
@@ -2520,25 +2517,30 @@ pub async fn check_latest_release() -> Option<LatestReleaseInfo> {
             "8",
             "-H",
             "User-Agent: SnowMod-Helper",
-            LATEST_RELEASE_META_URL,
+            "https://api.github.com/repos/snow930/SnowMod-X99-Safe-Flasher/releases/latest",
         ]);
         let out = run_with_timeout(cmd, Duration::from_secs(10)).ok()?;
         if !out.status.success() {
             return None;
         }
         let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-        let tag = val["version"].as_str()?.trim().to_string();
-        let html_url = val["releaseUrl"]
+        let tag = val["tag_name"].as_str()?.trim().to_string();
+        let html_url = val["html_url"]
             .as_str()
             .filter(|u| u.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/"))
             .unwrap_or("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest")
             .to_string();
-        let download_url = val["downloadUrl"]
-            .as_str()
-            .filter(|u| {
-                u.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/")
+        let download_url = val["assets"].as_array().and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset["name"].as_str()?;
+                if !(name.starts_with("SnowMod-X99-Helper-") && name.ends_with(".zip")) {
+                    return None;
+                }
+                let url = asset["browser_download_url"].as_str()?;
+                url.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/")
+                    .then(|| url.to_string())
             })
-            .map(str::to_string);
+        });
         let current = env!("CARGO_PKG_VERSION").to_string();
         let cur_tuple = parse_semver_tuple(&current)?;
         let lat_tuple = parse_semver_tuple(&tag)?;
