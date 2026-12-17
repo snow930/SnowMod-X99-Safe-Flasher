@@ -605,7 +605,7 @@ export default function App() {
   const handleCopySummary = async () => {
     if (!snap) return;
     const lines = [
-      `SnowMod 助手 v${env?.appVersion ?? '0.3.0'}`,
+      `SnowMod 助手 v${env?.appVersion ?? '0.5.0-beta'}`,
       probe ? `主板: ${probe.vendor} ${probe.boardModel} | $FID: ${probe.fid ?? '-'} | 内存: ${probe.memorySummary}` : '',
       probe ? `CPU: ${probe.cpuModel} (${probe.socketCount} 路) | ME: ${probe.meVersion} (${probe.meStatus})` : '',
       snap.artifact ? `目标固件: ${snap.artifact.fileName} (${snap.artifact.imageKind}, SHA-256 ${shortHash(snap.artifact.sha256)})` : '',
@@ -702,7 +702,7 @@ export default function App() {
                 }
               >
                 <Github className="h-3.5 w-3.5" aria-hidden="true" />
-                v{env?.appVersion ?? '0.3.0'}
+                v{env?.appVersion ?? '0.5.0-beta'}
                 {latestRelease?.hasUpdate && (
                   <span className="inline-flex items-center gap-1 rounded bg-blue-700 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
                     新版 v{latestRelease.latestVersion}
@@ -1010,7 +1010,7 @@ export default function App() {
                             </div>
                             <p className="text-slate-700">
                               {turboSample?.likelyUnlocked && microcode.dllState !== 'MISSING_DANGER'
-                                ? '实测全核睿频已拉升，当前鸡血全核已正常生效；上方注册表读数非零不影响已生效的倍频。'
+                                ? '实测全核睿频已拉升，鸡血已生效；上方微码读数是 Windows 的注册表记录，不影响已经生效的倍频。'
                                 : microcode.verdictDetail}
                             </p>
                             {!turboSample && microcode.dllState !== 'MISSING_DANGER' && (
@@ -1020,10 +1020,10 @@ export default function App() {
                             )}
                             <details className="text-[11px] text-slate-500">
                               <summary className="cursor-pointer select-none hover:text-slate-700">
-                                为什么注册表微码读数非零，但鸡血依然有效？
+                                为什么微码读数非零，鸡血仍可能有效？
                               </summary>
                               <p className="mt-1 leading-relaxed">
-                                A134C001 的 0x306F2 门控只在开机 DXE 阶段读取一次 MSR 0x8B。只要冷启动时 BIOS 内没有 0x306F2 微码，门控先通过并写入倍频后，Windows 启动后期再加载微码也无法回退已生效的倍频。判断鸡血是否生效以「测全核睿频 (2s)」实测为准。
+                                A134C001 只在开机 DXE 阶段判断一次 0x306F2 微码是否还在。只要冷启动时 BIOS 里已没有 0x306F2 微码，这道检查就会先通过并写入全核倍频；之后 Windows 再加载微码，也改不回已经生效的倍频。判断鸡血是否生效，以「测全核睿频 (2s)」的实测为准。
                               </p>
                             </details>
                             {microcode.needsReboot && (
