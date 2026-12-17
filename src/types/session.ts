@@ -149,3 +149,140 @@ export interface TurboSampleResult {
   summary: string;
   sampledAt: string;
 }
+
+export interface MicrocodeEntryInfo {
+  cpuidHex: string;
+  revHex: string;
+  date: string;
+  sizeBytes: number;
+  tag: string;
+}
+
+export interface BiosFeatureSummary {
+  hasA134C001: boolean;
+  a134Summary: string;
+  hasA134S3Pei: boolean;
+  hasMpAll: boolean;
+  mpAllName: string;
+  ppmPatched: boolean;
+  hasSer8989: boolean;
+  rebarMode: string;
+  logoMode: string;
+  isLocalizedZh: boolean;
+  hasSpf: boolean;
+  spfValid: boolean;
+}
+
+export interface UnlockedMenuStatus {
+  formIdHex: string;
+  title: string;
+  status: string;
+}
+
+export interface BiosRomInfo {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  imageKind: string;
+  sha256: string;
+  md5: string;
+  fid: string | null;
+  fidOffsetHex: string | null;
+  pchFamily: string;
+  brandTag: string | null;
+  brandBiosDate: string | null;
+  brandVendor: string | null;
+  smbiosStaticStrings: string[];
+  fvCount: number;
+  fvChecksumsOk: boolean;
+  fitOffsetHex: string | null;
+  fitValid: boolean;
+  microcodes: MicrocodeEntryInfo[];
+  has306f2: boolean;
+  has406f1: boolean;
+  mpdtPresent: boolean;
+  features: BiosFeatureSummary;
+  unlockedMenus: UnlockedMenuStatus[];
+  setupVarSize: number | null;
+  intelSetupVarSize: number | null;
+  warnings: string[];
+}
+
+export interface BiosLogoInfo {
+  romPath: string;
+  mode: string;
+  moduleGuid: string;
+  uiName: string;
+  format: string;
+  width: number;
+  height: number;
+  bpp: number;
+  rawSizeBytes: number;
+  compressedSizeBytes: number;
+  previewDataUrl: string | null;
+  notes: string;
+}
+
+export interface SetupEditRequest {
+  varstore: string;
+  varOffset: number;
+  dataWidth?: number | null;
+  value: number;
+  label?: string | null;
+  key?: string | null;
+}
+
+export interface SetupOptionInfo {
+  label: string;
+  value: number;
+  isStdDefault: boolean;
+  isMfgDefault: boolean;
+}
+
+export interface QuickControlInfo {
+  key: string;
+  module: string;
+  formId: number;
+  formTitle: string;
+  varstore: string;
+  varstoreGuid: string;
+  varOffset: number;
+  dataWidth: number;
+  opcode: string;
+  questionId: number;
+  ifrOffset: number;
+  title: string;
+  englishTitle: string;
+  help: string;
+  flags: number;
+  currentValue: number;
+  defaultValue: number;
+  options: SetupOptionInfo[];
+  minValue: number | null;
+  maxValue: number | null;
+  step: number | null;
+  suppressed: boolean;
+  grayedOut: boolean;
+}
+
+export interface BiosSetupInfo {
+  romPath: string;
+  hasSetupIfr: boolean;
+  hasPlatformIfr: boolean;
+  setupVarSize: number | null;
+  intelSetupVarSize: number | null;
+  quickControls: QuickControlInfo[];
+  allControls: QuickControlInfo[];
+  sweetspot: SetupEditRequest[];
+  compatDef: SetupEditRequest[];
+  warnings: string[];
+}
+
+export interface BiosModifyResult {
+  outputPath: string;
+  sizeBytes: number;
+  sha256: string;
+  appliedEdits: number;
+  layers: string[];
+  warnings: string[];
+}

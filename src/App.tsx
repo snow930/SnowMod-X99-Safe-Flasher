@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, Image as ImageIcon, Loader2, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, XCircle } from 'lucide-react';
 import {
   asGateError,
   invokeArmFlash,
@@ -32,10 +33,12 @@ import type {
 } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
+import BiosInspectorAndPresetsView from './components/BiosInspectorAndPresetsView';
+import BiosLogoEditorView from './components/BiosLogoEditorView';
 
 const STAGE_LABEL: Record<string, string> = {
-  new: '未开始 · 先做只读硬件体检',
-  probed: '已体检 · 选择匹配固件',
+  new: '未开始 · 先做只读硬件检测',
+  probed: '已检测 · 选择匹配固件',
   artifactBound: '固件已校验 · 下一步原厂备份',
   backupVerified: '原厂备份已校验 · 下一步输入 $FID 解锁',
   armed: '已解锁 · 确认后执行刷写',
@@ -43,8 +46,16 @@ const STAGE_LABEL: Record<string, string> = {
   failed: '刷写未通过 · 查看输出与回读结果',
 };
 
-const STEP_NAMES = ['01 只读体检', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
+const STEP_NAMES = ['01 只读检测', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
 const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/manifest.json';
+
+type WorkbenchTab = 'flash' | 'bios_setup' | 'logo';
+
+const WORKBENCH_TABS: { id: WorkbenchTab; label: string; Icon: LucideIcon }[] = [
+  { id: 'flash', label: '安全刷写与检测', Icon: ShieldCheck },
+  { id: 'bios_setup', label: 'BIOS 信息与菜单预设', Icon: SlidersHorizontal },
+  { id: 'logo', label: '开机 Logo 修改', Icon: ImageIcon },
+];
 
 const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
   emerald: 'bg-emerald-100 text-emerald-800',
@@ -131,6 +142,10 @@ export default function App() {
   const [selectedBoardId, setSelectedBoardId] = useState('');
   const [microcode, setMicrocode] = useState<MicrocodeStatus | null>(null);
   const [turboSample, setTurboSample] = useState<TurboSampleResult | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>('flash');
+  const [workbenchRomPath, setWorkbenchRomPath] = useState('');
+  const [isProbing, setIsProbing] = useState(false);
+  const didAutoProbeRef = useRef(false);
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
@@ -144,22 +159,63 @@ export default function App() {
     }
   }, []);
 
+  const handleProbeHardware = useCallback(async () => {
+    setIsProbing(true);
+    setBusy('正在只读硬件检测…');
+    setError(null);
+    try {
+      setSnap(await invokeProbeHardware());
+      try {
+        setMicrocode(await invokeGetMicrocodeStatus());
+      } catch {
+        // ignore secondary probe error
+      }
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setIsProbing(false);
+      setBusy(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isNativeTauriRuntime()) {
       setError({ code: 'not_tauri', message: '当前是浏览器预览，请用 Tauri 桌面程序运行本工具。' });
       return;
     }
+    let cancelled = false;
     (async () => {
       try {
-        setSnap(await invokeGetSnapshot());
-        setEnv(await invokeCheckRuntimeEnv());
-        setManifest(await invokeGetManifest());
-        setMicrocode(await invokeGetMicrocodeStatus());
+        const initialSnap = await invokeGetSnapshot();
+        if (cancelled) return;
+        setSnap(initialSnap);
+        const loadedEnv = await invokeCheckRuntimeEnv();
+        if (cancelled) return;
+        setEnv(loadedEnv);
+        const loadedManifest = await invokeGetManifest();
+        if (cancelled) return;
+        setManifest(loadedManifest);
+        const loadedMicrocode = await invokeGetMicrocodeStatus();
+        if (cancelled) return;
+        setMicrocode(loadedMicrocode);
+        if (!didAutoProbeRef.current && !initialSnap.probe) {
+          didAutoProbeRef.current = true;
+          await handleProbeHardware();
+        }
       } catch (e) {
-        setError(asGateError(e));
+        if (!cancelled) setError(asGateError(e));
       }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [handleProbeHardware]);
+
+  useEffect(() => {
+    const path = snap?.artifact?.path;
+    if (!path) return;
+    setWorkbenchRomPath((prev) => (!prev || prev === path ? path : prev));
+  }, [snap?.artifact?.path]);
 
   const probe = snap?.probe ?? null;
   const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
@@ -187,13 +243,23 @@ export default function App() {
     }
   };
 
-  const handleProbeHardware = async () => {
-    await run('正在只读硬件体检…', invokeProbeHardware);
+  const handleBindModifiedRom = useCallback(async (newPath: string) => {
+    setBusy('正在校验并绑定修改版固件…');
+    setError(null);
     try {
-      setMicrocode(await invokeGetMicrocodeStatus());
-    } catch {
-      // ignore secondary probe error
+      setSnap(await invokeBindArtifact(newPath));
+      setWorkbenchRomPath(newPath);
+      setActiveTab('flash');
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
     }
+  }, []);
+
+  const openWorkbenchTab = (tab: 'bios_setup' | 'logo', path?: string) => {
+    if (path) setWorkbenchRomPath(path);
+    setActiveTab(tab);
   };
 
   const handleMicrocodeAction = async (action: 'enable' | 'restore' | 'repair') => {
@@ -253,29 +319,66 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white px-6 py-4">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
-          <h1 className="text-lg font-bold">SnowMod X99 安全助手</h1>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600">
-              v{env?.appVersion ?? '0.2.6'}
-            </span>
-            {env && (
-              env.isAdmin ? (
-                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700 border border-emerald-200">
-                  <ShieldCheck className="h-3.5 w-3.5" /> 管理员模式
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded bg-red-50 px-2.5 py-1 font-medium text-red-700 border border-red-200">
-                  <ShieldAlert className="h-3.5 w-3.5" /> 当前非管理员
-                </span>
-              )
-            )}
+      <header className="border-b border-slate-200 bg-white px-6 pt-4">
+        <div className="mx-auto max-w-5xl">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-blue-700" />
+              <h1 className="text-lg font-bold">SnowMod 助手</h1>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600">
+                v{env?.appVersion ?? '0.3.0'}
+              </span>
+              {env && (
+                env.isAdmin ? (
+                  <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
+                    <ShieldCheck className="h-3.5 w-3.5" /> 管理员模式
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2.5 py-1 font-medium text-red-700">
+                    <ShieldAlert className="h-3.5 w-3.5" /> 当前非管理员
+                  </span>
+                )
+              )}
+            </div>
           </div>
+          <nav className="-mb-px flex gap-1 overflow-x-auto" aria-label="工作台标签">
+            {WORKBENCH_TABS.map((tab) => {
+              const Icon = tab.Icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={
+                    'inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ' +
+                    (active
+                      ? 'border-blue-700 text-blue-800'
+                      : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800')
+                  }
+                >
+                  <Icon className="h-3.5 w-3.5" /> {tab.label}
+                </button>
+              );
+            })}
+          </nav>
         </div>
       </header>
 
       <main className="mx-auto max-w-5xl space-y-4 p-6">
+        {isProbing && (
+          <div className="flex flex-col items-center justify-center rounded-xl border-2 border-blue-300 bg-blue-50/95 px-6 py-8 text-center shadow-sm">
+            <Loader2 className="h-10 w-10 animate-spin text-blue-600" />
+            <div className="mt-3 text-lg font-bold tracking-tight text-blue-950">
+              正在只读硬件检测…
+            </div>
+            <div className="mt-1.5 text-xs text-blue-800">
+              正在安全读取主板 SMBIOS、SPI 闪存芯片、$FID 指纹与处理器微码状态（纯只读，不会写入任何数据）
+            </div>
+          </div>
+        )}
         {env && !env.isAdmin && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
             <div className="flex items-start gap-2">
@@ -283,7 +386,7 @@ export default function App() {
               <div>
                 <div className="font-semibold">需要管理员权限才能正常使用全部功能</div>
                 <div className="mt-0.5 text-red-800">
-                  SPI 芯片体检、BIOS 备份、安全刷写以及 Win11 微码安全旁路均需管理员权限；请点击右侧按钮立即提权重启。
+                  SPI 芯片检测、BIOS 备份、安全刷写以及 Win11 微码安全旁路均需管理员权限；请点击右侧按钮立即提权重启。
                 </div>
               </div>
             </div>
@@ -297,23 +400,6 @@ export default function App() {
             </button>
           </div>
         )}
-        <section className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="flex flex-wrap gap-2">
-            {STEP_NAMES.map((name, i) => (
-              <div
-                key={name}
-                className={'rounded-md px-3 py-1.5 text-xs font-medium ' + (stepReached(snap, i) ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500')}
-              >
-                {stepReached(snap, i) ? '✓ ' : '○ '}{name}
-              </div>
-            ))}
-          </div>
-          <p className="mt-3 text-sm font-semibold text-blue-800">
-            {busy ? busy : (snap ? STAGE_LABEL[snap.stage] ?? snap.stage : '正在读取会话…')}
-            {snap && !busy ? ' · 下一步：' + snap.nextAction : ''}
-          </p>
-        </section>
-
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -321,20 +407,46 @@ export default function App() {
           </div>
         )}
 
-        {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
-
-        {snap && (
+        {activeTab === 'flash' ? (
           <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap gap-2">
+                {STEP_NAMES.map((name, i) => (
+                  <div
+                    key={name}
+                    className={'rounded-md px-3 py-1.5 text-xs font-medium ' + (stepReached(snap, i) ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500')}
+                  >
+                    {stepReached(snap, i) ? '✓ ' : '○ '}{name}
+                  </div>
+                ))}
+              </div>
+              {busy && !isProbing ? (
+                <div className="mt-3 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-center">
+                  <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+                  <span className="mt-1.5 text-sm font-semibold text-blue-900">{busy}</span>
+                </div>
+              ) : (
+                <p className="mt-3 text-sm font-semibold text-blue-800">
+                  {isProbing ? '正在只读硬件检测…' : (snap ? STAGE_LABEL[snap.stage] ?? snap.stage : '正在读取会话…')}
+                  {snap && !busy ? ' · 下一步：' + snap.nextAction : ''}
+                </p>
+              )}
+            </section>
+
+            {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
+
+            {snap && (
+              <>
+            <section className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">01 · 硬件与微码体检（只读）</h2>
+                <h2 className="text-sm font-semibold">01 · 硬件与微码检测（只读）</h2>
                 <button
                   type="button"
-                  disabled={!!busy}
+                  disabled={!!busy || isProbing}
                   onClick={handleProbeHardware}
                   className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" /> 重新体检
+                  <RefreshCw className={'h-3.5 w-3.5' + (isProbing ? ' animate-spin' : '')} /> 重新检测
                 </button>
               </div>
               {probe ? (
@@ -346,9 +458,9 @@ export default function App() {
                   <div><div className="text-slate-500">SPI</div><div>{probe.spiChip}</div></div>
                   <div><div className="text-slate-500">拓扑</div><div>{probe.topology} · {probe.socketCount} socket</div></div>
                   <div><div className="text-slate-500">内存</div><div>{probe.memorySummary}</div></div>
-                  <div><div className="text-slate-500">体检时间</div><div>{probe.probedAt}</div></div>
+                  <div><div className="text-slate-500">检测时间</div><div>{probe.probedAt}</div></div>
                 </div>
-              ) : <p className="mt-2 text-xs text-slate-500">尚未体检。点击右上角按钮开始（只读）。</p>}
+              ) : <p className="mt-2 text-xs text-slate-500">尚未检测。点击右上角按钮开始（只读）。</p>}
               {microcode && (
                 <div className={'mt-3 rounded-md border p-3 text-xs ' + (MC_PANEL_STYLE[microcode.verdictLevel] ?? MC_PANEL_STYLE.info)}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -543,10 +655,28 @@ export default function App() {
                 >校验并绑定</button>
               </div>
               {snap.artifact && (
-                <div className="mt-3 rounded-md bg-slate-50 p-3 text-xs font-mono">
-                  <div>{snap.artifact.fileName} · {formatBytes(snap.artifact.sizeBytes)}</div>
-                  <div>SHA-256 {shortHash(snap.artifact.sha256)}</div>
-                  <div>$FID {snap.artifact.detectedFid ?? '未检出'} · {snap.artifact.fidOffsetHex ?? '—'}</div>
+                <div className="mt-3 rounded-md bg-slate-50 p-3 text-xs">
+                  <div className="space-y-0.5 font-mono">
+                    <div>{snap.artifact.fileName} · {formatBytes(snap.artifact.sizeBytes)}</div>
+                    <div>SHA-256 {shortHash(snap.artifact.sha256)}</div>
+                    <div>$FID {snap.artifact.detectedFid ?? '未检出'} · {snap.artifact.fidOffsetHex ?? '—'}</div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openWorkbenchTab('bios_setup', snap.artifact?.path)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" /> 查看 BIOS 信息与菜单预设
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openWorkbenchTab('logo', snap.artifact?.path)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" /> 修改开机 Logo
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
@@ -567,7 +697,7 @@ export default function App() {
                   <div>{formatBytes(snap.backup.sizeBytes)} · {snap.backup.timestamp}</div>
                   {snap.backup.restoreBatPath && <div>回滚脚本 {snap.backup.restoreBatPath}</div>}
                 </div>
-              ) : <p className="mt-2 text-xs text-slate-500">未执行。请先完成只读硬件体检（读取 SPI 需右键以管理员身份运行）。</p>}
+              ) : <p className="mt-2 text-xs text-slate-500">未执行。请先完成只读硬件检测（读取 SPI 需右键以管理员身份运行）。</p>}
             </section>
 
             <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -646,7 +776,23 @@ export default function App() {
               </span>
               <button type="button" disabled={!!busy} onClick={() => run('正在重新开始…', invokeResetSession)} className="text-blue-700 underline">重新开始</button>
             </div>
+              </>
+            )}
           </>
+        ) : activeTab === 'bios_setup' ? (
+          <BiosInspectorAndPresetsView
+            romPath={workbenchRomPath}
+            boundArtifactPath={snap?.artifact?.path ?? null}
+            onPathChange={setWorkbenchRomPath}
+            onBindModifiedRom={handleBindModifiedRom}
+          />
+        ) : (
+          <BiosLogoEditorView
+            romPath={workbenchRomPath}
+            boundArtifactPath={snap?.artifact?.path ?? null}
+            onPathChange={setWorkbenchRomPath}
+            onBindModifiedRom={handleBindModifiedRom}
+          />
         )}
       </main>
     </div>

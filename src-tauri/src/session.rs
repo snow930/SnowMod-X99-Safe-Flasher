@@ -209,7 +209,7 @@ impl Session {
         } else if self.probe.is_some() {
             "选择匹配的固件包（在线或本地）"
         } else {
-            "执行只读硬件体检"
+            "执行只读硬件检测"
         };
         Snapshot {
             stage: self.stage().to_string(),
@@ -314,12 +314,12 @@ pub fn build_gates(s: &Session) -> Vec<GateView> {
     vec![
         GateView {
             id: "probe".into(),
-            label: "只读硬件体检完成".into(),
+            label: "只读硬件检测完成".into(),
             ok: probe_ok,
             detail: if probe_ok {
                 "已取得 SMBIOS 与 FPT 只读信息".into()
             } else {
-                "尚未完成只读体检".into()
+                "尚未完成只读检测".into()
             },
         },
         GateView {

@@ -1,10 +1,15 @@
 import type {
   ArtifactView,
+  BiosLogoInfo,
+  BiosModifyResult,
+  BiosRomInfo,
+  BiosSetupInfo,
   FlasherSnapshot,
   GateError,
   Manifest,
   MicrocodeStatus,
   RuntimeEnvStatus,
+  SetupEditRequest,
   TurboSampleResult,
 } from '../types/session';
 
@@ -25,7 +30,7 @@ export function isNativeTauriRuntime(): boolean {
 
 function requireInvoke() {
   const invoke = getTauriInvoke();
-  if (!invoke) throw { code: 'not_tauri', message: '此功能需要在 SnowMod X99 安全助手的 Tauri 桌面应用中运行' } as GateError;
+  if (!invoke) throw { code: 'not_tauri', message: '此功能需要在 SnowMod 助手的 Tauri 桌面应用中运行' } as GateError;
   return invoke;
 }
 
@@ -116,4 +121,61 @@ export async function invokeRefreshManifest(url: string): Promise<Manifest> {
 
 export async function invokeDownloadVariant(boardId: string, variantName: string): Promise<FlasherSnapshot> {
   return requireInvoke()<FlasherSnapshot>('download_manifest_variant', { boardId, variantName });
+}
+
+export async function invokePickImageFile(): Promise<string | null> {
+  return requireInvoke()<string | null>('pick_image_file');
+}
+
+export async function invokePickSaveRomFile(defaultName: string): Promise<string | null> {
+  return requireInvoke()<string | null>('pick_save_rom_file', { defaultName });
+}
+
+export async function invokePickSaveImageFile(defaultName: string): Promise<string | null> {
+  return requireInvoke()<string | null>('pick_save_image_file', { defaultName });
+}
+
+export async function invokeInspectBiosRomDetail(path: string): Promise<BiosRomInfo> {
+  return requireInvoke()<BiosRomInfo>('inspect_bios_rom_detail', { path });
+}
+
+export async function invokeInspectBiosLogo(path: string): Promise<BiosLogoInfo> {
+  return requireInvoke()<BiosLogoInfo>('inspect_bios_logo', { path });
+}
+
+export async function invokeExportBiosLogo(
+  romPath: string,
+  outputPath: string
+): Promise<BiosModifyResult> {
+  return requireInvoke()<BiosModifyResult>('export_bios_logo', { romPath, outputPath });
+}
+
+export async function invokeReplaceBiosLogo(
+  romPath: string,
+  outputPath: string,
+  payloadKind: string,
+  payloadBase64: string
+): Promise<BiosModifyResult> {
+  return requireInvoke()<BiosModifyResult>('replace_bios_logo', {
+    romPath,
+    outputPath,
+    payloadKind,
+    payloadBase64,
+  });
+}
+
+export async function invokeInspectBiosSetup(path: string): Promise<BiosSetupInfo> {
+  return requireInvoke()<BiosSetupInfo>('inspect_bios_setup', { path });
+}
+
+export async function invokeApplyBiosSetupEdits(
+  romPath: string,
+  outputPath: string,
+  edits: SetupEditRequest[]
+): Promise<BiosModifyResult> {
+  return requireInvoke()<BiosModifyResult>('apply_bios_setup_edits', {
+    romPath,
+    outputPath,
+    edits,
+  });
 }

@@ -1,8 +1,13 @@
+mod bios_commands;
+mod bios_inspect;
+mod bios_logo;
+mod bios_setup;
 mod guardrails;
 mod manifest;
 mod microcode;
 mod session;
 mod startup;
+mod uefi_fs;
 
 use session::AppState;
 use std::sync::{Arc, Mutex};
@@ -19,7 +24,7 @@ fn show_fatal_error(message: &str) {
         ) -> i32;
     }
     let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-    let caption: Vec<u16> = "SnowMod X99 安全助手"
+    let caption: Vec<u16> = "SnowMod 助手"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -35,7 +40,7 @@ fn show_fatal_error(message: &str) {
 
 fn fatal_hint(detail: &str) -> String {
     format!(
-        "无法创建应用窗口（WebView2 错误）：\n{}\n\n已尝试自动重置 WebView2 用户数据目录。请再试：\n1. 关闭所有 SnowMod 安全助手窗口后重开（已加单实例锁，不会同时开两个）\n2. 重启 Windows 后重试\n3. 设置 → 应用 → 已安装的应用 → Microsoft Edge WebView2 Runtime → 修改 → 修复\n4. 仍不行时，重新安装 WebView2 Runtime",
+        "无法创建应用窗口（WebView2 错误）：\n{}\n\n已尝试自动重置 WebView2 用户数据目录。请再试：\n1. 关闭所有 SnowMod 助手窗口后重开（已加单实例锁，不会同时开两个）\n2. 重启 Windows 后重试\n3. 设置 → 应用 → 已安装的应用 → Microsoft Edge WebView2 Runtime → 修改 → 修复\n4. 仍不行时，重新安装 WebView2 Runtime",
         detail
     )
 }
@@ -64,6 +69,15 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::get_manifest,
             guardrails::refresh_manifest,
             guardrails::download_manifest_variant,
+            bios_commands::pick_image_file,
+            bios_commands::pick_save_rom_file,
+            bios_commands::pick_save_image_file,
+            bios_commands::inspect_bios_rom_detail,
+            bios_commands::inspect_bios_logo,
+            bios_commands::export_bios_logo,
+            bios_commands::replace_bios_logo,
+            bios_commands::inspect_bios_setup,
+            bios_commands::apply_bios_setup_edits,
         ])
 }
 
@@ -94,7 +108,7 @@ pub fn run() {
     // 单实例锁：两个 SnowMod 实例同时启动会各自抢同一个 WebView2 user data folder，
     // 第二个会直接得到 0x800700AA (ERROR_BUSY)。在这里提前拦下并提示。
     if startup::already_running() {
-        show_fatal_error("SnowMod X99 安全助手已经在运行。\n请切换到已打开的窗口；若看不到窗口，请在任务管理器结束 snowmod-x99-helper 后重试。");
+        show_fatal_error("SnowMod 助手已经在运行。\n请切换到已打开的窗口；若看不到窗口，请在任务管理器结束 snowmod-x99-helper 后重试。");
         return;
     }
 

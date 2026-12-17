@@ -517,7 +517,7 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
     s.flash = None;
     s.push_event(
         "SUCCESS",
-        "只读硬件体检完成（新的事实已重置旧固件/备份凭证）",
+        "只读硬件检测完成（新的事实已重置旧固件/备份凭证）",
     );
     Ok(s.snapshot())
 }
@@ -572,7 +572,7 @@ pub async fn backup_original_bios(
         let probe = s
             .probe
             .as_ref()
-            .ok_or_else(|| GateError::new("no_probe", "请先完成只读硬件体检"))?;
+            .ok_or_else(|| GateError::new("no_probe", "请先完成只读硬件检测"))?;
         let raw_fid = probe.fid.clone().unwrap_or_default();
         let prefix_src = if !raw_fid.is_empty() {
             raw_fid.clone()

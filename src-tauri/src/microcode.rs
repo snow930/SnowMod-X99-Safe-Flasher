@@ -378,14 +378,14 @@ fn grant_admin_write_access(target: &Path) -> Result<(), String> {
     c1.arg("/f").arg(target).arg("/a");
     let out1 = run_with_timeout(c1, Duration::from_secs(30))?;
     if !out1.status.success() {
-        return Err("修改系统文件权限失败，请右键以管理员身份运行安全助手".to_string());
+        return Err("修改系统文件权限失败，请右键以管理员身份运行 SnowMod 助手".to_string());
     }
 
     let mut c2 = new_command(&icacls);
     c2.arg(target).args(["/grant", "*S-1-5-32-544:F"]);
     let out2 = run_with_timeout(c2, Duration::from_secs(30))?;
     if !out2.status.success() {
-        return Err("授予管理员写权限失败，请右键以管理员身份运行安全助手".to_string());
+        return Err("授予管理员写权限失败，请右键以管理员身份运行 SnowMod 助手".to_string());
     }
     Ok(())
 }
