@@ -75,6 +75,7 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             github_mirror::get_github_mirrors,
             github_mirror::probe_github_mirrors,
             bios_commands::pick_image_file,
+            bios_commands::read_image_data_url,
             bios_commands::pick_save_rom_file,
             bios_commands::pick_save_image_file,
             bios_commands::inspect_bios_rom_detail,

@@ -11,7 +11,7 @@ use crate::bios_setup::{
 };
 use crate::guardrails::emit_operation_progress;
 use crate::session::GateError;
-use crate::uefi_fs::BiosModifyResult;
+use crate::uefi_fs::{base64_encode, BiosModifyResult};
 
 // ---------------------------------------------------------------------------
 // Win32 native file dialogs
@@ -189,7 +189,7 @@ fn hwnd_of_window(window: &tauri::WebviewWindow) -> isize {
 pub async fn pick_image_file(window: tauri::WebviewWindow) -> Result<Option<String>, GateError> {
     let hwnd = hwnd_of_window(&window);
     let filter =
-        "图片文件 (*.bmp;*.jpg;*.jpeg;*.png)\0*.bmp;*.jpg;*.jpeg;*.png\0所有文件 (*.*)\0*.*\0\0";
+        "图片文件 (*.bmp;*.jpg;*.jpeg;*.png;*.webp)\0*.bmp;*.jpg;*.jpeg;*.png;*.webp\0所有文件 (*.*)\0*.*\0\0";
     tauri::async_runtime::spawn_blocking(move || {
         pick_file_dialog(
             hwnd,
@@ -203,6 +203,31 @@ pub async fn pick_image_file(window: tauri::WebviewWindow) -> Result<Option<Stri
     .await
     .map_err(|e| GateError::with_detail("file_dialog_failed", "打开图片选择框失败", e.to_string()))?
     .map_err(|e| GateError::with_detail("file_dialog_failed", "打开图片选择框失败", e))
+}
+
+/// 把刚通过原生文件选择框选中的图片读成 data URL，供 WebView 直接解码预览。
+#[tauri::command]
+pub fn read_image_data_url(path: String) -> Result<String, GateError> {
+    let bytes = std::fs::read(&path).map_err(|e| {
+        GateError::with_detail(
+            "image_read_failed",
+            "读取图片文件失败",
+            format!("{} ({})", path, e),
+        )
+    })?;
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    };
+    Ok(format!("data:{};base64,{}", mime, base64_encode(&bytes)))
 }
 
 #[tauri::command]

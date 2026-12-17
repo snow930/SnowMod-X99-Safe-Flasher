@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,9 +16,11 @@ import {
   asGateError,
   invokeExportBiosLogo,
   invokeInspectBiosLogo,
+  invokePickImageFile,
   invokePickFirmwareFile,
   invokePickSaveImageFile,
   invokePickSaveRomFile,
+  invokeReadImageDataUrl,
   invokeReplaceBiosLogo,
 } from '../services/tauriBridge';
 import type { BiosLogoInfo, BiosModifyResult, GateError } from '../types/session';
@@ -112,7 +113,6 @@ export default function BiosLogoEditorView({
   const [bindingResult, setBindingResult] = useState(false);
   const operationProgress = useOperationProgress(loading || exporting || replacing || bindingResult);
 
-  const imageInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -217,27 +217,28 @@ export default function BiosLogoEditorView({
     else setReloadNonce((n) => n + 1);
   };
 
-  const handleImageFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handlePickImageFile = async () => {
     setUploadError(null);
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
+    try {
+      // WebView2 里 <input type="file"> 的 .click() 不会弹框，改走 Tauri 原生文件选择框。
+      const path = await invokePickImageFile();
+      if (!path) return;
+      const dataUrl = await invokeReadImageDataUrl(path);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('decode failed'));
+        img.src = dataUrl;
+      });
       setSourceImage(img);
       setSourceMeta({
-        name: file.name,
+        name: path.replace(/^.*[\\/]/, ''),
         width: img.naturalWidth,
         height: img.naturalHeight,
       });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      setUploadError('无法解码该图片文件，请改用 PNG / JPG / BMP / WebP 格式。');
-    };
-    img.src = url;
-    e.target.value = '';
+    } catch (e) {
+      setUploadError(errorText(e) + ' · 请改用 PNG / JPG / BMP / WebP 格式。');
+    }
   };
 
   const handleExport = async () => {
@@ -552,16 +553,9 @@ export default function BiosLogoEditorView({
             ) : (
               <>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <input
-                    ref={imageInputRef}
-                    type="file"
-                    accept=".png,.jpg,.jpeg,.bmp,.webp,image/*"
-                    className="hidden"
-                    onChange={handleImageFileChange}
-                  />
                   <button
                     type="button"
-                    onClick={() => imageInputRef.current?.click()}
+                    onClick={handlePickImageFile}
                     className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
                   >
                     <Upload className="h-3.5 w-3.5" /> 选择图片文件…
@@ -572,7 +566,7 @@ export default function BiosLogoEditorView({
                     </span>
                   ) : (
                     <span className="text-[11px] text-slate-500">
-                      支持 PNG / JPG / BMP / WebP，浏览器会自动解码
+                      支持 PNG / JPG / BMP / WebP，选择后会自动解码
                     </span>
                   )}
                 </div>

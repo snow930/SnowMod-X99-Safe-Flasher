@@ -180,6 +180,10 @@ export async function invokePickImageFile(): Promise<string | null> {
   return requireInvoke()<string | null>('pick_image_file');
 }
 
+export async function invokeReadImageDataUrl(path: string): Promise<string> {
+  return requireInvoke()<string>('read_image_data_url', { path });
+}
+
 export async function invokePickSaveRomFile(defaultName: string): Promise<string | null> {
   return requireInvoke()<string | null>('pick_save_rom_file', { defaultName });
 }
