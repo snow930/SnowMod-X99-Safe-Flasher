@@ -751,6 +751,11 @@ mod tests {
         assert_eq!(info.fv_count, 3);
         assert!(info.fv_checksums_ok);
         assert!(info.features.has_a134c001);
+        // serde camelCase 会把 a134c001 序列化成 hasA134c001，前端按 hasA134C001 读取；
+        // 这里用显式 rename 固定键名，防止「A134C001 未检出」的静默误报回归。
+        let feat_json = serde_json::to_value(&info.features).unwrap();
+        assert_eq!(feat_json.get("hasA134C001").and_then(|v| v.as_bool()), Some(true));
+        assert!(feat_json.get("hasA134c001").is_none());
         assert_eq!(info.features.rebar_mode, "NATIVE");
         assert_eq!(info.features.logo_mode, "GOP_LOGO_DXE");
         assert!(info.features.has_spf && info.features.spf_valid);

@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import {
   asGateError,
@@ -175,6 +176,40 @@ function unlockedMenuBadge(status: string): string {
   if (status === 'LOCKED') return 'border-amber-300 bg-amber-50 text-amber-800';
   return 'border-slate-300 bg-slate-50 text-slate-600';
 }
+
+interface TurboStatusSummary {
+  isTurbo: boolean;
+  headline: string;
+  methods: string[];
+  accessories: string[];
+  caution: string | null;
+}
+
+function summarizeTurboStatus(rom: BiosRomInfo): TurboStatusSummary {
+  const f = rom.features;
+  const methods: string[] = [];
+  if (f.hasA134C001) methods.push('A134C001 全动态鸡血');
+  if (f.hasSer8989) methods.push('Ser8989 固定降压鸡血（DXE Turbo Hack）');
+  if (!rom.has306f2) methods.push('0x306F2 微码清除（无微码鸡血）');
+
+  const accessories: string[] = [];
+  if (f.ppmPatched) accessories.push('PpmInitialize 防覆写补丁');
+  if (f.hasA134S3Pei) accessories.push('A134S3Pei S3 唤醒恢复');
+  if (f.hasMpAll) accessories.push(`双路 ${f.mpAllName || 'MpAll'} 同步`);
+
+  const isTurbo = methods.length > 0;
+  let caution: string | null = null;
+  if (isTurbo && rom.has306f2) {
+    caution = '0x306F2 微码仍在：会限制 E5 v3 全核睿频，鸡血可能不生效。';
+  } else if (!isTurbo && rom.has306f2) {
+    caution = '0x306F2 微码仍在，未检出鸡血组件（原厂未鸡血）。';
+  } else if (!isTurbo) {
+    caution = '未检出 A134C001 等鸡血组件。';
+  }
+
+  return { isTurbo, headline: isTurbo ? '已鸡血' : '未鸡血', methods, accessories, caution };
+}
+
 
 interface ControlRowProps {
   control: QuickControlInfo;
@@ -716,7 +751,7 @@ export default function BiosInspectorAndPresetsView({
     return [
       {
         key: 'a134',
-        label: f.hasA134C001 ? 'A134C001 鸡血/降压引擎' : 'A134C001 未检出',
+        label: f.hasA134C001 ? 'A134C001 全动态鸡血' : 'A134C001 未检出',
         tone: f.hasA134C001 ? BADGE_OK : BADGE_NEUTRAL,
         title: f.a134Summary,
       },
@@ -765,6 +800,8 @@ export default function BiosInspectorAndPresetsView({
       },
     ];
   }, [romInfo]);
+
+  const turboStatus = romInfo ? summarizeTurboStatus(romInfo) : null;
 
   const setupWarnings = [...(romInfo?.warnings ?? []), ...(setupData?.warnings ?? [])];
   const bothLoading = romLoading || setupLoading;
@@ -873,6 +910,50 @@ export default function BiosInspectorAndPresetsView({
               {imageKindLabel(romInfo.imageKind)} · FV×{romInfo.fvCount}
             </span>
           </div>
+
+          {turboStatus && (
+            <div
+              className={
+                'mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border-2 px-4 py-3 ' +
+                (turboStatus.isTurbo
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                  : 'border-slate-300 bg-slate-50 text-slate-800')
+              }
+            >
+              <div className="flex items-center gap-2">
+                <Zap
+                  className={
+                    'h-9 w-9 ' + (turboStatus.isTurbo ? 'text-emerald-600' : 'text-slate-400')
+                  }
+                />
+                <div>
+                  <div className="text-[11px] font-medium opacity-70">是否鸡血</div>
+                  <div className="text-2xl font-black leading-none tracking-wide">
+                    {turboStatus.headline}
+                  </div>
+                </div>
+              </div>
+              <div className="h-10 w-px bg-current opacity-20" />
+              <div className="min-w-[280px] flex-1">
+                <div className="text-[11px] font-medium opacity-70">鸡血方式</div>
+                <div className="text-base font-bold leading-snug">
+                  {turboStatus.methods.length > 0
+                    ? turboStatus.methods.join(' + ')
+                    : '未检出鸡血方式'}
+                </div>
+                {turboStatus.accessories.length > 0 && (
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    配套：{turboStatus.accessories.join(' · ')}
+                  </div>
+                )}
+                {turboStatus.caution && (
+                  <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                    {turboStatus.caution}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3">

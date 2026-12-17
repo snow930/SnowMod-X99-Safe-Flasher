@@ -18,6 +18,7 @@ pub struct MicrocodeEntryInfo {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BiosFeatureSummary {
+    #[serde(rename = "hasA134C001")]
     pub has_a134c001: bool,
     pub a134_summary: String,
     pub has_a134_s3_pei: bool,
