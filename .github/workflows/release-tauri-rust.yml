@@ -76,7 +76,7 @@ jobs:
           $nsisDir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
           if (Test-Path $nsisDir) {
             Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | ForEach-Object {
-              $assetName = $_.Name -replace '\s+', '.'
+              $assetName = ($_.Name -replace '助手', '') -replace '\s+', '.'
               Copy-Item $_.FullName "release-artifacts/$assetName"
             }
           }
