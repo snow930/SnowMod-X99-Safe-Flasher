@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   Gauge,
+  Github,
   Image as ImageIcon,
   Loader2,
   RefreshCw,
@@ -213,6 +214,8 @@ export default function App() {
   const [snap, setSnap] = useState<FlasherSnapshot | null>(null);
   const [env, setEnv] = useState<RuntimeEnvStatus | null>(null);
   const [latestRelease, setLatestRelease] = useState<LatestReleaseInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GateError | null>(null);
   const [closeBlockedNotice, setCloseBlockedNotice] = useState<string | null>(null);
@@ -632,6 +635,30 @@ export default function App() {
     }
   };
 
+  const handleCheckUpdate = async () => {
+    if (updateChecking) return;
+    setUpdateChecking(true);
+    setUpdateCheckMessage(null);
+    try {
+      const rel = await invokeCheckLatestRelease();
+      if (!rel) {
+        setUpdateCheckMessage('检测更新失败：无法连接 GitHub');
+        return;
+      }
+      setLatestRelease(rel);
+      if (rel.hasUpdate) {
+        await invokeOpenExternalUrl(rel.downloadUrl ?? rel.releaseUrl);
+        setUpdateCheckMessage(`发现新版本 v${rel.latestVersion}，已打开下载页面`);
+      } else {
+        setUpdateCheckMessage(`已是最新版本 v${rel.currentVersion}`);
+      }
+    } catch (e) {
+      setUpdateCheckMessage('检测更新失败：' + asGateError(e).message);
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
   const effectiveMcLevel =
     microcode && microcode.dllState !== 'MISSING_DANGER' && turboSample?.likelyUnlocked
       ? 'ok'
@@ -674,13 +701,34 @@ export default function App() {
                     : 'bg-slate-100 text-slate-600 hover:bg-blue-50 hover:text-blue-700')
                 }
               >
-                v{env?.appVersion ?? '0.3.0'} ↗
+                <Github className="h-3.5 w-3.5" aria-hidden="true" />
+                v{env?.appVersion ?? '0.3.0'}
                 {latestRelease?.hasUpdate && (
                   <span className="inline-flex items-center gap-1 rounded bg-blue-700 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
                     新版 v{latestRelease.latestVersion}
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                disabled={updateChecking}
+                onClick={handleCheckUpdate}
+                title="从 GitHub 拉取最新版本信息，有新版本会直接打开下载"
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 disabled:cursor-wait disabled:opacity-60"
+              >
+                <RefreshCw className={'h-3.5 w-3.5' + (updateChecking ? ' animate-spin' : '')} />
+                {updateChecking ? '检测中…' : '检测更新'}
+              </button>
+              {updateCheckMessage && (
+                <span
+                  className={
+                    'text-[11px] ' +
+                    (updateCheckMessage.includes('失败') ? 'text-red-600' : 'text-slate-600')
+                  }
+                >
+                  {updateCheckMessage}
+                </span>
+              )}
               {env && (
                 env.isAdmin ? (
                   <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">

@@ -117,6 +117,7 @@ export interface LatestReleaseInfo {
   latestVersion: string;
   hasUpdate: boolean;
   releaseUrl: string;
+  downloadUrl?: string | null;
 }
 
 export interface ManifestVariant {

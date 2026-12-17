@@ -65,6 +65,7 @@ pub struct LatestReleaseInfo {
     pub latest_version: String,
     pub has_update: bool,
     pub release_url: String,
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2529,6 +2530,17 @@ pub async fn check_latest_release() -> Option<LatestReleaseInfo> {
             .filter(|u| u.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/"))
             .unwrap_or("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest")
             .to_string();
+        let download_url = val["assets"].as_array().and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset["name"].as_str()?;
+                if !(name.starts_with("SnowMod-X99-Helper-") && name.ends_with(".zip")) {
+                    return None;
+                }
+                let url = asset["browser_download_url"].as_str()?;
+                url.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/")
+                    .then(|| url.to_string())
+            })
+        });
         let current = env!("CARGO_PKG_VERSION").to_string();
         let cur_tuple = parse_semver_tuple(&current)?;
         let lat_tuple = parse_semver_tuple(&tag)?;
@@ -2537,6 +2549,7 @@ pub async fn check_latest_release() -> Option<LatestReleaseInfo> {
             latest_version: tag.trim_start_matches(['v', 'V']).to_string(),
             has_update: lat_tuple > cur_tuple,
             release_url: html_url,
+            download_url,
         })
     })
     .await
