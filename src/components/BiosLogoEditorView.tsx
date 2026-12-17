@@ -32,6 +32,8 @@ import {
 import type { LogoColorMode, LogoFitMode } from '../utils/bmpEncoder';
 import { formatBytes } from '../utils/cryptoAndBinary';
 import { OperationProgressMeter, useOperationProgress } from './OperationProgress';
+import PageHelp from './PageHelp';
+import { PAGE_HELP } from '../data/pageHelp';
 
 interface BiosLogoEditorViewProps {
   romPath: string;
@@ -326,6 +328,7 @@ export default function BiosLogoEditorView({
 
   return (
     <div className="space-y-4">
+      <PageHelp content={PAGE_HELP.logo} />
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

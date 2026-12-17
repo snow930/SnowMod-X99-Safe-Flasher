@@ -44,6 +44,8 @@ import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 import BiosInspectorAndPresetsView from './components/BiosInspectorAndPresetsView';
 import BiosLogoEditorView from './components/BiosLogoEditorView';
 import { OperationProgressMeter, useOperationProgress } from './components/OperationProgress';
+import PageHelp from './components/PageHelp';
+import { PAGE_HELP } from './data/pageHelp';
 
 const STAGE_LABEL: Record<string, string> = {
   new: '未开始 · 先做只读硬件检测',
@@ -66,6 +68,14 @@ const WORKBENCH_TABS: { id: WorkbenchTab; label: string; Icon: LucideIcon }[] = 
   { id: 'bios_setup', label: 'BIOS 信息与菜单预设', Icon: SlidersHorizontal },
   { id: 'logo', label: '开机 Logo 修改', Icon: ImageIcon },
 ];
+
+const FLASH_PAGE_HELP = [
+  PAGE_HELP.flash01,
+  PAGE_HELP.flash02,
+  PAGE_HELP.flash03,
+  PAGE_HELP.flash04,
+  PAGE_HELP.flash05,
+] as const;
 
 const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
   emerald: 'bg-emerald-100 text-emerald-800',
@@ -547,6 +557,8 @@ export default function App() {
           </div>
         )}
 
+        <PageHelp content={PAGE_HELP.global} showGlossary />
+
         {activeTab === 'flash' ? (
           <>
             <section className="rounded-lg border border-slate-200 bg-white p-4">
@@ -583,6 +595,9 @@ export default function App() {
                 </p>
               )}
             </section>
+
+            <PageHelp content={PAGE_HELP.flashOverview} />
+            <PageHelp key={flashStep} content={FLASH_PAGE_HELP[flashStep] ?? PAGE_HELP.flashOverview} />
 
             {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
 

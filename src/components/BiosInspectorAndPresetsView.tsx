@@ -40,6 +40,8 @@ import type {
 } from '../types/session';
 import { formatBytes } from '../utils/cryptoAndBinary';
 import { OperationProgressMeter, useOperationProgress } from './OperationProgress';
+import PageHelp from './PageHelp';
+import { PAGE_HELP } from '../data/pageHelp';
 
 interface BiosInspectorAndPresetsViewProps {
   romPath: string;
@@ -932,6 +934,8 @@ export default function BiosInspectorAndPresetsView({
         </div>
       )}
 
+      <PageHelp content={PAGE_HELP.biosOverview} />
+
       <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white/95 p-2 text-xs shadow-sm backdrop-blur">
         <span className="px-1 text-slate-500">页面</span>
         <button
@@ -963,6 +967,7 @@ export default function BiosInspectorAndPresetsView({
 
       {infoPage === 'info' && romInfo && (
         <section className="rounded-lg border border-slate-200 bg-white p-4">
+          <PageHelp content={PAGE_HELP.biosInfo} />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">1 · 本地 BIOS 固件信息</h2>
             <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
@@ -1232,6 +1237,7 @@ export default function BiosInspectorAndPresetsView({
 
       {infoPage === 'setup' && setupData && (
         <section className="rounded-lg border border-slate-200 bg-white p-4">
+          <PageHelp content={PAGE_HELP.biosSetup} />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">2 · 各项菜单预设与修改</h2>
