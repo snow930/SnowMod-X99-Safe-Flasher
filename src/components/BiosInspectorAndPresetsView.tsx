@@ -7,9 +7,11 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Download,
   FileSearch,
   FolderOpen,
   HardDrive,
+  Image as ImageIcon,
   Info,
   Loader2,
   RefreshCw,
@@ -19,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Upload,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -27,8 +30,10 @@ import {
   invokeApplyBiosSetupEdits,
   invokeInspectBiosRomDetail,
   invokeInspectBiosSetup,
+  invokePickAndReadTextFile,
   invokePickFirmwareFile,
   invokePickSaveRomFile,
+  invokeSaveTextFileViaDialog,
 } from '../services/tauriBridge';
 import type {
   BiosModifyResult,
@@ -46,8 +51,10 @@ import { PAGE_HELP } from '../data/pageHelp';
 interface BiosInspectorAndPresetsViewProps {
   romPath: string;
   boundArtifactPath: string | null;
+  probeDumpPath?: string | null;
   onPathChange: (path: string) => void;
   onBindModifiedRom: (path: string) => Promise<void>;
+  onContinueToLogo?: (path: string) => void;
 }
 
 const QUICK_GROUPS: { title: string; subtitle: string; keys: string[] }[] = [
@@ -105,6 +112,7 @@ const BADGE_OK = 'border-emerald-200 bg-emerald-50 text-emerald-800';
 const BADGE_WARN = 'border-amber-200 bg-amber-50 text-amber-800';
 const BADGE_BAD = 'border-red-200 bg-red-50 text-red-800';
 const BADGE_NEUTRAL = 'border-slate-200 bg-slate-50 text-slate-600';
+const EMPTY_CONTROLS: QuickControlInfo[] = [];
 
 function controlUid(c: { varstore: string; varOffset: number; dataWidth?: number | null }): string {
   return `${c.varstore}:${c.varOffset}:${c.dataWidth ?? ''}`;
@@ -119,7 +127,7 @@ function deriveModifiedRomName(romPath: string, suffix: string): string {
 
 function errorText(err: unknown): string {
   const e = asGateError(err);
-  return `${e.code}: ${e.message}${e.detail ? ' · ' + e.detail : ''}`;
+  return `${e.message}${e.detail ? ' · ' + e.detail : ''}`;
 }
 
 function opcodeLabel(opcode: string): string {
@@ -228,6 +236,7 @@ interface ControlRowProps {
   onChange: (value: number) => void;
   onReset: () => void;
   showForm?: boolean;
+  showExpertMeta?: boolean;
 }
 
 function ControlRow({
@@ -237,6 +246,7 @@ function ControlRow({
   onChange,
   onReset,
   showForm,
+  showExpertMeta = true,
 }: ControlRowProps) {
   const [copied, setCopied] = useState(false);
   const numericMin = control.minValue ?? 0;
@@ -272,25 +282,27 @@ function ControlRow({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-semibold text-slate-900">{control.title}</span>
-            {control.key && (
+            {showExpertMeta && control.key && (
               <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700">
                 {control.key}
               </span>
             )}
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-              {opcodeLabel(control.opcode)}
-            </span>
+            {showExpertMeta && (
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                {opcodeLabel(control.opcode)}
+              </span>
+            )}
             {showForm && (
               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                 {control.module} · {control.formTitle}
               </span>
             )}
-            {control.suppressed && (
+            {showExpertMeta && control.suppressed && (
               <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
                 已隐藏 Suppressed
               </span>
             )}
-            {control.grayedOut && (
+            {showExpertMeta && control.grayedOut && (
               <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                 置灰 GrayedOut
               </span>
@@ -305,15 +317,17 @@ function ControlRow({
             {control.englishTitle && control.englishTitle !== control.title && (
               <span className="text-slate-600">{control.englishTitle}</span>
             )}
-            <button
-              type="button"
-              onClick={copyLocation}
-              title="复制 varstore[offset]"
-              className="inline-flex items-center gap-1 rounded bg-slate-50 px-1 py-0.5 font-mono text-[10px] text-slate-600 hover:bg-slate-100"
-            >
-              {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-              {control.varstore}[{offsetText}]
-            </button>
+            {showExpertMeta && (
+              <button
+                type="button"
+                onClick={copyLocation}
+                title="复制 varstore[offset]"
+                className="inline-flex items-center gap-1 rounded bg-slate-50 px-1 py-0.5 font-mono text-[10px] text-slate-600 hover:bg-slate-100"
+              >
+                {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                {control.varstore}[{offsetText}]
+              </button>
+            )}
             <span className="font-mono text-slate-500">
               当前 <span className={modified ? 'font-semibold text-blue-800' : 'text-slate-800'}>{describeValue(control, effectiveValue)}</span>
             </span>
@@ -391,8 +405,10 @@ function ControlRow({
 export default function BiosInspectorAndPresetsView({
   romPath,
   boundArtifactPath,
+  probeDumpPath,
   onPathChange,
   onBindModifiedRom,
+  onContinueToLogo,
 }: BiosInspectorAndPresetsViewProps) {
   const [pathDraft, setPathDraft] = useState(romPath);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -404,6 +420,8 @@ export default function BiosInspectorAndPresetsView({
   const [setupError, setSetupError] = useState<string | null>(null);
   const [pendingEdits, setPendingEdits] = useState<Record<string, SetupEditRequest>>({});
   const [menuMode, setMenuMode] = useState<'quick' | 'all'>('quick');
+  const [showExpertMeta, setShowExpertMeta] = useState(false);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
   const [selectedFormKey, setSelectedFormKey] = useState('ALL');
   const [allSearch, setAllSearch] = useState('');
   const [onlyModified, setOnlyModified] = useState(false);
@@ -513,6 +531,13 @@ export default function BiosInspectorAndPresetsView({
     else onPathChange(boundArtifactPath);
   };
 
+  const handleUseCurrentMachineBios = () => {
+    if (!probeDumpPath) return;
+    setPathDraft(probeDumpPath);
+    if (probeDumpPath === romPath) setReloadNonce((n) => n + 1);
+    else onPathChange(probeDumpPath);
+  };
+
   const handleReload = () => {
     const next = pathDraft.trim() || romPath.trim();
     if (!next) return;
@@ -566,29 +591,132 @@ export default function BiosInspectorAndPresetsView({
 
   const applyPreset = (edits: SetupEditRequest[]) => {
     const map: Record<string, SetupEditRequest> = {};
+    const pool = setupData?.allControls ?? EMPTY_CONTROLS;
     for (const edit of edits) {
       let resolved = edit;
       if (!edit.varstore || edit.dataWidth == null) {
-        const match = setupData?.quickControls.find(
+        const match = pool.find(
           (c) =>
             (Boolean(edit.key) && c.key === edit.key) ||
             (c.varstore === edit.varstore &&
               c.varOffset === edit.varOffset &&
               (edit.dataWidth == null || c.dataWidth === edit.dataWidth))
         );
-        if (match) {
-          resolved = {
-            ...edit,
-            varstore: edit.varstore || match.varstore,
-            varOffset: edit.varOffset,
-            dataWidth: edit.dataWidth ?? match.dataWidth,
-          };
-        }
+        if (!match) continue;
+        resolved = {
+          ...edit,
+          varstore: edit.varstore || match.varstore,
+          varOffset: edit.varOffset,
+          dataWidth: edit.dataWidth ?? match.dataWidth,
+        };
       }
-      map[controlUid({ varstore: resolved.varstore, varOffset: resolved.varOffset, dataWidth: resolved.dataWidth ?? null })] =
-        resolved;
+      map[
+        controlUid({
+          varstore: resolved.varstore,
+          varOffset: resolved.varOffset,
+          dataWidth: resolved.dataWidth ?? null,
+        })
+      ] = resolved;
     }
     setPendingEdits(map);
+  };
+
+  const handleExportPresetJson = async () => {
+    const edits = Object.values(pendingEdits);
+    if (edits.length === 0) return;
+    setPresetNotice(null);
+    setSaveError(null);
+    try {
+      const payload = JSON.stringify(
+        {
+          schema: 1,
+          exportedAt: new Date().toISOString(),
+          sourceFile: romInfo?.fileName ?? romPath,
+          edits,
+        },
+        null,
+        2
+      );
+      const saved = await invokeSaveTextFileViaDialog(
+        deriveModifiedRomName(romPath, '_Preset').replace(/\.ROM$/i, '.json'),
+        '导出 BIOS 菜单修改方案 (.json)',
+        payload,
+        romPath
+      );
+      if (saved) setPresetNotice(`已导出 ${edits.length} 项修改方案到 ${saved}`);
+    } catch (e) {
+      setSaveError(asGateError(e));
+    }
+  };
+
+  const handleImportPresetJson = async () => {
+    if (!setupData) return;
+    setPresetNotice(null);
+    setSaveError(null);
+    try {
+      const text = await invokePickAndReadTextFile('导入 BIOS 菜单修改方案 (.json)');
+      if (!text) return;
+      const parsed = JSON.parse(text) as { edits?: unknown } | unknown[];
+      const rawEdits = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { edits?: unknown }).edits)
+          ? (parsed as { edits: unknown[] }).edits
+          : null;
+      if (!rawEdits) {
+        throw { code: 'preset_invalid', message: 'JSON 格式无效，未找到 edits 列表' };
+      }
+      const validEdits: SetupEditRequest[] = [];
+      let skipped = 0;
+      for (const item of rawEdits) {
+        if (!item || typeof item !== 'object') {
+          skipped += 1;
+          continue;
+        }
+        const raw = item as Partial<SetupEditRequest>;
+        const match = raw.key
+          ? setupData.allControls.find((c) => c.key === raw.key)
+          : setupData.allControls.find(
+              (c) =>
+                raw.varstore &&
+                c.varstore === raw.varstore &&
+                typeof raw.varOffset === 'number' &&
+                c.varOffset === raw.varOffset &&
+                (raw.dataWidth == null || c.dataWidth === raw.dataWidth)
+            );
+        if (!match || typeof raw.value !== 'number' || !Number.isInteger(raw.value)) {
+          skipped += 1;
+          continue;
+        }
+        const valueOk =
+          match.opcode === 'ONE_OF'
+            ? match.options.some((o) => o.value === raw.value)
+            : match.opcode === 'CHECKBOX'
+              ? raw.value === 0 || raw.value === 1
+              : raw.value >= (match.minValue ?? 0) &&
+                raw.value <= (match.maxValue ?? (match.dataWidth <= 1 ? 0xff : 0xffff));
+        if (!valueOk) {
+          skipped += 1;
+          continue;
+        }
+        validEdits.push({
+          varstore: match.varstore,
+          varOffset: match.varOffset,
+          dataWidth: match.dataWidth,
+          value: raw.value,
+          label: match.title,
+          key: match.key || null,
+        });
+      }
+      if (validEdits.length === 0) {
+        throw { code: 'preset_no_match', message: '导入方案中没有匹配当前 BIOS 菜单树或合法值域的控制项' };
+      }
+      applyPreset(validEdits);
+      setPresetNotice(
+        `已导入 ${validEdits.length} 项配置` + (skipped > 0 ? `（跳过 ${skipped} 项不兼容项）` : '')
+      );
+    } catch (e) {
+      setSaveError(asGateError(e));
+    }
   };
 
   const safetyWarnings = useMemo(() => {
@@ -663,7 +791,7 @@ export default function BiosInspectorAndPresetsView({
     return list;
   }, [effectiveValueOf, quickByKey]);
 
-  const allControls = setupData?.allControls ?? [];
+  const allControls = setupData?.allControls ?? EMPTY_CONTROLS;
   const forms = useMemo(() => {
     const map = new Map<
       string,
@@ -855,6 +983,15 @@ export default function BiosInspectorAndPresetsView({
                 className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" /> 使用已绑定固件
+              </button>
+            )}
+            {probeDumpPath && (
+              <button
+                type="button"
+                onClick={handleUseCurrentMachineBios}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+              >
+                <Cpu className="h-3.5 w-3.5" /> 分析本机当前 BIOS
               </button>
             )}
             <button
@@ -1301,11 +1438,41 @@ export default function BiosInspectorAndPresetsView({
             >
               <RotateCcw className="h-3.5 w-3.5" /> 撤销全部修改
             </button>
+            <button
+              type="button"
+              onClick={handleImportPresetJson}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Upload className="h-3.5 w-3.5" /> 导入方案
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPresetJson}
+              disabled={pendingCount === 0}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" /> 导出方案
+            </button>
+            {menuMode === 'quick' && (
+              <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={showExpertMeta}
+                  onChange={(e) => setShowExpertMeta(e.target.checked)}
+                />
+                显示底层偏移 / 专家标签
+              </label>
+            )}
             <span className="text-[11px] text-slate-500">
               甜点推荐 {setupData.sweetspot.length} 项 · 老卡兼容 {setupData.compatDef.length} 项 ·
               全量菜单 {setupData.allControls.length} 项
             </span>
           </div>
+          {presetNotice && (
+            <div className="mt-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-900">
+              {presetNotice}
+            </div>
+          )}
 
           {safetyWarnings.length > 0 ? (
             <div className="mt-3 space-y-1.5 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
@@ -1359,6 +1526,7 @@ export default function BiosInspectorAndPresetsView({
                             modified={Boolean(pendingEdits[uid])}
                             onChange={(value) => setControlValue(control, value)}
                             onReset={() => resetControl(control)}
+                            showExpertMeta={showExpertMeta}
                           />
                         );
                       })}
@@ -1518,11 +1686,9 @@ export default function BiosInspectorAndPresetsView({
               <div className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
-                  <div className="font-semibold">{saveError.code}</div>
-                  <div className="break-all">
-                    {saveError.message}
-                    {saveError.detail ? ' · ' + saveError.detail : ''}
-                  </div>
+                  <div className="font-semibold">{saveError.message}</div>
+                  {saveError.detail && <div className="mt-0.5 break-all">{saveError.detail}</div>}
+                  <div className="mt-0.5 font-mono text-[10px] text-red-500">错误码：{saveError.code}</div>
                 </div>
               </div>
             )}
@@ -1533,7 +1699,18 @@ export default function BiosInspectorAndPresetsView({
                   <div className="flex items-center gap-1.5 font-semibold">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600" /> 新 BIOS 固件已生成并完成四层同步校验
                   </div>
-                  <ButtonBind onBind={handleBindResult} binding={bindingResult} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onContinueToLogo && (
+                      <button
+                        type="button"
+                        onClick={() => onContinueToLogo(result.outputPath)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" /> 基于此版继续修改 Logo
+                      </button>
+                    )}
+                    <ButtonBind onBind={handleBindResult} binding={bindingResult} />
+                  </div>
                 </div>
                 <div className="mt-2 space-y-1 font-mono text-[11px]">
                   <div className="break-all">

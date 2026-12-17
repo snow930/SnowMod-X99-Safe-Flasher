@@ -115,6 +115,7 @@ struct CpuRegistryInfo {
     identifier: String,
     bios_rev: Option<u32>,
     live_rev: Option<u32>,
+    nominal_mhz: Option<u32>,
 }
 
 #[cfg(target_os = "windows")]
@@ -204,6 +205,14 @@ fn read_cpu_registry_info() -> CpuRegistryInfo {
     if let Some((_, raw)) = query_bytes(hkey, "Update Revision") {
         info.live_rev = parse_microcode_rev_bytes(&raw);
     }
+    if let Some((_, raw)) = query_bytes(hkey, "~MHz") {
+        if raw.len() >= 4 {
+            let mhz = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            if mhz > 100 && mhz < 10_000 {
+                info.nominal_mhz = Some(mhz);
+            }
+        }
+    }
 
     unsafe {
         RegCloseKey(hkey);
@@ -227,11 +236,11 @@ pub fn microcode_loaded_verdict(bios_str: &str, live_str: &str) -> (&'static str
     (
         "warn",
         format!(
-            "微码读数非零（BIOS {} / 系统 {}）· 以全核睿频实测为准",
+            "微码读数非零（BIOS {} / 系统 {}）· 请以全核实测为准",
             bios_str, live_str
         ),
         format!(
-            "注册表微码读数非零不等于鸡血一定失效：A134C001 的 0x306F2 门控只在开机 DXE 阶段读一次 MSR 0x8B。冷启时 BIOS 无 0x306F2，门控先通过并写入倍频后，Windows 再加载 {} 微码也抹不掉已生效的倍频（可实测跑出全核 3.3 GHz 级拉升）。请先点「测全核睿频 (2s)」验证：有拉升即鸡血已生效；若实测无拉升，再确认固件是否已移除 0x306F2 并「启用微码安全旁路」重启后再测。",
+            "注册表显示微码 {}，但不代表鸡血一定失效。请点右侧「测全核睿频 (2s)」实测：若全核频率明显高于标称主频即已生效；若未拉升，再确认固件已删 0x306F2 并开启微码安全旁路后重启。",
             live_str
         ),
     )
@@ -642,7 +651,12 @@ pub fn sample_all_core_turbo() -> Result<TurboSampleResult, String> {
         PdhCloseQuery(query);
     }
 
-    let ref_mhz = if last_freq > 100.0 { last_freq } else { 2300.0 };
+    let reg_mhz = read_cpu_registry_info().nominal_mhz.map(|m| m as f64);
+    let ref_mhz = if last_freq > 100.0 {
+        last_freq
+    } else {
+        reg_mhz.unwrap_or(2300.0)
+    };
     let base_mhz = ref_mhz.round() as u32;
     let peak_all_core_mhz = (ref_mhz * max_perf / 100.0).round() as u32;
     let boost_ratio = if base_mhz > 0 {
@@ -650,15 +664,22 @@ pub fn sample_all_core_turbo() -> Result<TurboSampleResult, String> {
     } else {
         1.0
     };
-    let likely_unlocked = boost_ratio >= 1.15 && peak_all_core_mhz > base_mhz + 200;
+    let likely_unlocked = (boost_ratio >= 1.15 && peak_all_core_mhz > base_mhz + 200)
+        || (boost_ratio >= 1.08 && peak_all_core_mhz >= base_mhz + 300);
     let verdict = if likely_unlocked {
         "全核睿频拉升明显（鸡血全核生效特征）"
     } else {
         "未见显著全核睿频拉升（可能未开鸡血、受功耗墙/散热限制或已运行原厂全核）"
     };
+    let group_hint = if thread_count > 64 {
+        "（多处理器组）"
+    } else {
+        ""
+    };
     let summary = format!(
-        "{} 线程满载实测 {:.2} GHz（标称 {:.2} GHz · {:.1}%）· {}",
+        "{} 线程{}满载实测 {:.2} GHz（标称 {:.2} GHz · {:.1}%）· {}",
         thread_count,
+        group_hint,
         peak_all_core_mhz as f64 / 1000.0,
         base_mhz as f64 / 1000.0,
         max_perf,
@@ -718,8 +739,8 @@ mod tests {
         let (level, title, detail) = microcode_loaded_verdict("0x44", "0x44");
         assert_eq!(level, "warn");
         assert!(title.contains("实测"));
-        assert!(detail.contains("DXE"));
-        assert!(detail.contains("3.3 GHz"));
+        assert!(detail.contains("测全核睿频"));
+        assert!(!detail.contains("3.3 GHz"));
         assert!(!detail.contains("未清除 0x306F2 微码"));
     }
 

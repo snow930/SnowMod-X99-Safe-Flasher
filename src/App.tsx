@@ -1,20 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { AlertTriangle, CheckCircle2, Cpu, FolderOpen, Gauge, Image as ImageIcon, Loader2, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  FileText,
+  FolderOpen,
+  Gauge,
+  Image as ImageIcon,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  XCircle,
+} from 'lucide-react';
 import {
   asGateError,
   invokeArmFlash,
   invokeBackupOriginalBios,
   invokeBindArtifact,
+  invokeCheckLatestRelease,
   invokeCheckRuntimeEnv,
   invokeDownloadVariant,
   invokeExecuteGuardedFlash,
+  invokeExportDiagnosticReport,
+  invokeGetGithubMirrors,
   invokeGetManifest,
   invokeGetMicrocodeStatus,
-  invokePickFirmwareFile,
-  invokeRefreshManifest,
   invokeGetSnapshot,
+  invokeOpenBackupDirectory,
+  invokeOpenDownloadDirectory,
+  invokeOpenExternalUrl,
+  invokePickFirmwareFile,
+  invokeProbeGithubMirrors,
   invokeProbeHardware,
+  invokeRefreshManifest,
   invokeRelaunchAsAdmin,
   invokeResetSession,
   invokeSampleAllCoreTurbo,
@@ -22,22 +45,21 @@ import {
   invokeSetFlashMode,
   invokeSetMicrocodeBypass,
   isNativeTauriRuntime,
-  invokeOpenDownloadDirectory,
-  invokeGetGithubMirrors,
-  invokeProbeGithubMirrors,
-  invokeOpenExternalUrl,
+  listenFlashCloseBlocked,
   listenVariantDownloadProgress,
 } from './services/tauriBridge';
 import type {
   FlasherSnapshot,
   GateError,
+  GithubMirrorInfo,
+  LatestReleaseInfo,
   Manifest,
+  ManifestBoard,
   MicrocodeStatus,
+  MirrorProbeResult,
   RuntimeEnvStatus,
   TurboSampleResult,
   VariantDownloadProgress,
-  GithubMirrorInfo,
-  MirrorProbeResult,
 } from './types/session';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
@@ -48,16 +70,16 @@ import PageHelp, { PageHelpToggle } from './components/PageHelp';
 import { PAGE_HELP } from './data/pageHelp';
 
 const STAGE_LABEL: Record<string, string> = {
-  new: '未开始 · 先做只读硬件检测',
-  probed: '已检测 · 选择匹配固件',
-  artifactBound: '固件已校验 · 下一步原厂备份',
-  backupVerified: '原厂备份已校验 · 下一步输入 $FID 解锁',
-  armed: '已解锁 · 确认后执行刷写',
-  complete: '刷写完成 · 请断电重启并核验',
-  failed: '刷写未通过 · 查看输出与回读结果',
+  new: '尚未检测',
+  probed: '已完成硬件检测',
+  artifactBound: '已绑定目标固件',
+  backupVerified: '已完成当前 BIOS 备份',
+  armed: '已解锁待刷写',
+  complete: '刷写并回读校验通过',
+  failed: '刷写未通过或校验异常',
 };
 
-const STEP_NAMES = ['01 只读检测', '02 固件校验', '03 原厂备份', '04 解锁刷写', '05 刷写结果'];
+const STEP_NAMES = ['01 只读检测', '02 固件校验', '03 当前备份', '04 解锁刷写', '05 刷写结果'];
 const DEFAULT_MANIFEST_URL = 'https://raw.githubusercontent.com/snow930/SnowMod-X99BIOS/main/manifest.json';
 const RELEASE_URL = 'https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest';
 
@@ -77,6 +99,13 @@ const FLASH_PAGE_HELP = [
   PAGE_HELP.flash05,
 ] as const;
 
+const POST_FLASH_CHECKLIST = [
+  '彻底断电：关机后拔掉电源线等待 10 秒再插电开机（必要时短接清 CMOS），让新固件配置完整生效。',
+  '进 BIOS 按 F9 载入优化默认值（Load Optimized Defaults），核对 Above 4G Decoding、Resizable BAR 与引导顺序后 F10 保存。',
+  '进系统后在「01 只读检测」点「测全核睿频 (2s)」或用 CPU-Z / HWiNFO 核验全核频率、GPU-Z 确认 Resizable BAR 已开启。',
+  '若使用甜点版（关闭 CSM）且搭配无 GOP 老显卡无法亮屏，请使用编程器刷入同板型 *_DEF.ROM 兼容版。',
+];
+
 const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
   emerald: 'bg-emerald-100 text-emerald-800',
   blue: 'bg-blue-100 text-blue-800',
@@ -85,7 +114,7 @@ const BADGE_STYLE: Record<VariantBadge['tone'], string> = {
 };
 
 const MC_PANEL_STYLE: Record<string, string> = {
-  ok: 'border-emerald-200 bg-emerald-50/60',
+  ok: 'border-emerald-200 bg-emerald-50/70',
   warn: 'border-amber-200 bg-amber-50/70',
   error: 'border-red-200 bg-red-50/70',
   info: 'border-slate-200 bg-slate-50',
@@ -105,6 +134,12 @@ const DLL_STATE_LABEL: Record<string, string> = {
   UNKNOWN: '未知',
 };
 
+const ME_STATUS_LABEL: Record<string, { text: string; tone: string }> = {
+  UNLOCKED: { text: '已解锁（可读写）', tone: 'text-emerald-700' },
+  FD_LOCKED: { text: '已锁定（仅限 BIOS 区）', tone: 'text-amber-700' },
+  UNKNOWN: { text: '未知（保守限 BIOS 区）', tone: 'text-slate-600' },
+};
+
 const BOARD_STATUS_LABEL: Record<string, { text: string; style: string }> = {
   verified: { text: '已实机验证', style: 'bg-emerald-100 text-emerald-800' },
   community: { text: '社区已实测', style: 'bg-blue-100 text-blue-800' },
@@ -113,8 +148,8 @@ const BOARD_STATUS_LABEL: Record<string, { text: string; style: string }> = {
 
 const MEMORY_LABEL: Record<string, string> = {
   ANY: 'DDR4 / DDR3 通用',
-  DDR4: 'DDR4 内存',
-  DDR3: 'DDR3 内存',
+  DDR4: '仅限 DDR4',
+  DDR3: '仅限 DDR3',
 };
 
 const EVENT_LEVEL_LABEL: Record<string, string> = {
@@ -133,15 +168,41 @@ function stepReached(snap: FlasherSnapshot | null, index: number): boolean {
   return snap.stage === 'complete' || snap.stage === 'failed';
 }
 
+function formatManifestDate(iso: string): string {
+  if (!iso) return '未知';
+  return iso.slice(0, 10);
+}
+
+function imageKindText(kind: string): string {
+  if (kind === '16MB_FULL') return '16 MB 整片（含 IFD/ME）';
+  if (kind === '8MB_BIOS_ONLY') return '8 MB 纯 BIOS 区';
+  return kind || '未知结构';
+}
+
+function matchProductRegex(regexText: string | null, boardModel: string): boolean {
+  if (!regexText || !boardModel) return false;
+  try {
+    return new RegExp(regexText, 'i').test(boardModel);
+  } catch {
+    return false;
+  }
+}
+
 function GateRow({ gate }: { gate: FlasherSnapshot['gates'][number] }) {
   return (
     <li className="flex items-start justify-between gap-3 py-2 text-xs">
-      <span className="flex items-center gap-1.5 text-slate-700">
-        {gate.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <XCircle className="w-4 h-4 text-red-600" />}
-        {gate.label}
-        <span className="text-slate-400">· {gate.detail}</span>
+      <span className="flex items-start gap-1.5 text-slate-700">
+        {gate.ok ? (
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+        ) : (
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+        )}
+        <span>
+          <span className="font-medium text-slate-900">{gate.label}</span>
+          <span className="text-slate-500"> · {gate.detail}</span>
+        </span>
       </span>
-      <span className={gate.ok ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+      <span className={'shrink-0 font-medium ' + (gate.ok ? 'text-emerald-700' : 'text-red-700')}>
         {gate.ok ? '通过' : '阻断'}
       </span>
     </li>
@@ -151,8 +212,10 @@ function GateRow({ gate }: { gate: FlasherSnapshot['gates'][number] }) {
 export default function App() {
   const [snap, setSnap] = useState<FlasherSnapshot | null>(null);
   const [env, setEnv] = useState<RuntimeEnvStatus | null>(null);
+  const [latestRelease, setLatestRelease] = useState<LatestReleaseInfo | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<GateError | null>(null);
+  const [closeBlockedNotice, setCloseBlockedNotice] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<VariantDownloadProgress | null>(null);
   const [mirrorId, setMirrorId] = useState('auto');
   const [mirrors, setMirrors] = useState<GithubMirrorInfo[]>([]);
@@ -165,18 +228,26 @@ export default function App() {
   const [manifestFilter, setManifestFilter] = useState('');
   const [onlySameFid, setOnlySameFid] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState('');
+  const [userTouchedBoard, setUserTouchedBoard] = useState(false);
   const [microcode, setMicrocode] = useState<MicrocodeStatus | null>(null);
   const [turboSample, setTurboSample] = useState<TurboSampleResult | null>(null);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('flash');
   const [workbenchRomPath, setWorkbenchRomPath] = useState('');
   const [isProbing, setIsProbing] = useState(false);
+  const [postChecklist, setPostChecklist] = useState<boolean[]>(() =>
+    POST_FLASH_CHECKLIST.map(() => false)
+  );
+  const [diagNotice, setDiagNotice] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const didAutoProbeRef = useRef(false);
+  const lastBoundPathRef = useRef<string | null>(null);
   const [flashStep, setFlashStep] = useState(0);
   const operationProgress = useOperationProgress(Boolean(busy) || isProbing || mirrorProbing);
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
     setError(null);
+    setCloseBlockedNotice(null);
     try {
       setSnap(await action());
     } catch (e) {
@@ -190,6 +261,11 @@ export default function App() {
     setIsProbing(true);
     setBusy('正在只读硬件检测…');
     setError(null);
+    setUserTouchedBoard(false);
+    setSelectedBoardId('');
+    setTurboSample(null);
+    setTypedFid('');
+    setPowerConfirmed(false);
     try {
       setSnap(await invokeProbeHardware());
       try {
@@ -229,6 +305,11 @@ export default function App() {
           didAutoProbeRef.current = true;
           await handleProbeHardware();
         }
+        invokeCheckLatestRelease()
+          .then((rel) => {
+            if (!cancelled && rel) setLatestRelease(rel);
+          })
+          .catch(() => {});
       } catch (e) {
         if (!cancelled) setError(asGateError(e));
       }
@@ -240,20 +321,28 @@ export default function App() {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    let unlistenDownload: (() => void) | null = null;
+    let unlistenClose: (() => void) | null = null;
     listenVariantDownloadProgress((progress) => {
       if (!disposed) setDownloadProgress(progress);
     })
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlistenDownload = fn;
       })
-      .catch(() => {
-        // 旧版运行时没有 event API 时静默降级：仍可看到 busy 文案
-      });
+      .catch(() => {});
+    listenFlashCloseBlocked((msg) => {
+      if (!disposed) setCloseBlockedNotice(msg);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenClose = fn;
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenDownload?.();
+      unlistenClose?.();
     };
   }, []);
 
@@ -272,9 +361,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const path = snap?.artifact?.path;
+    const path = snap?.artifact?.path ?? null;
     if (!path) return;
-    setWorkbenchRomPath((prev) => (!prev || prev === path ? path : prev));
+    if (lastBoundPathRef.current !== path) {
+      lastBoundPathRef.current = path;
+      setWorkbenchRomPath(path);
+      setTypedFid('');
+      setPowerConfirmed(false);
+    }
   }, [snap?.artifact?.path]);
 
   useEffect(() => {
@@ -282,7 +376,6 @@ export default function App() {
     if (!stage) return;
     const map: Record<string, number> = {
       new: 0,
-      // 只读检测完成后停在 01 首页，不自动跳到 02 固件校验
       probed: 0,
       artifactBound: 2,
       backupVerified: 3,
@@ -298,6 +391,37 @@ export default function App() {
   }, [flashStep]);
 
   const probe = snap?.probe ?? null;
+
+  const sameFidCandidates = useMemo<ManifestBoard[]>(() => {
+    if (!manifest || !probe?.fid) return [];
+    const pf = probe.fid.toUpperCase();
+    return manifest.boards.filter((b) => b.fid && b.fid.toUpperCase() === pf);
+  }, [manifest, probe?.fid]);
+
+  // 自动按 $FID + 主板名正则匹配候选板型，避免换板重测后残留过期板型
+  useEffect(() => {
+    if (userTouchedBoard) return;
+    if (!manifest || !probe?.fid || sameFidCandidates.length === 0) {
+      setSelectedBoardId('');
+      return;
+    }
+    setOnlySameFid(true);
+    if (sameFidCandidates.length === 1) {
+      setSelectedBoardId(sameFidCandidates[0].id);
+      return;
+    }
+    const regexMatched = sameFidCandidates.filter((b) =>
+      matchProductRegex(b.expectedProductRegex, probe.boardModel)
+    );
+    if (regexMatched.length === 1) {
+      setSelectedBoardId(regexMatched[0].id);
+    } else {
+      setSelectedBoardId((cur) =>
+        sameFidCandidates.some((c) => c.id === cur) ? cur : ''
+      );
+    }
+  }, [manifest, probe?.boardModel, probe?.fid, sameFidCandidates, userTouchedBoard]);
+
   const gatesOk = Boolean(snap && snap.gates.every((g) => g.ok));
   const isSameFid = (bFid: string | null) =>
     Boolean(probe?.fid && bFid && bFid.toUpperCase() === probe.fid.toUpperCase());
@@ -306,12 +430,18 @@ export default function App() {
     : [];
   const visibleBoards = manifestPool
     .filter(
-      (b) => !manifestFilter || b.name.toLowerCase().includes(manifestFilter.toLowerCase()) || (b.fid ?? '').toUpperCase().includes(manifestFilter.toUpperCase())
+      (b) =>
+        !manifestFilter ||
+        b.name.toLowerCase().includes(manifestFilter.toLowerCase()) ||
+        (b.fid ?? '').toUpperCase().includes(manifestFilter.toUpperCase())
     )
     .sort((a, b) => Number(isSameFid(b.fid)) - Number(isSameFid(a.fid)));
   const selectedBoard = manifest?.boards.find((b) => b.id === selectedBoardId) ?? null;
   const downloadPercent = downloadProgress
-    ? Math.min(100, Math.round((downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes)) * 100))
+    ? Math.min(
+        100,
+        Math.round((downloadProgress.downloadedBytes / Math.max(1, downloadProgress.totalBytes)) * 100)
+      )
     : 0;
   const bestMirror = mirrorProbes.find((p) => p.ok) ?? null;
 
@@ -357,6 +487,7 @@ export default function App() {
     setError(null);
     try {
       setMicrocode(await invokeSetMicrocodeBypass(action));
+      setTurboSample(null);
       setSnap(await invokeGetSnapshot());
     } catch (e) {
       setError(asGateError(e));
@@ -401,48 +532,89 @@ export default function App() {
     }
   };
 
-  const handleDownloadVariant = useCallback(async (boardId: string, variantName: string, totalBytes: number) => {
-    setError(null);
-    setBusy('正在下载并校验 ' + variantName + '…');
-    setDownloadProgress({
-      boardId,
-      variantName,
-      downloadedBytes: 0,
-      totalBytes,
-      phase: 'starting',
-      message: '准备开始下载…',
-    });
-    try {
-      setSnap(await invokeDownloadVariant(boardId, variantName, mirrorId));
-      setDownloadProgress({
-        boardId,
-        variantName,
-        downloadedBytes: totalBytes,
-        totalBytes,
-        phase: 'done',
-        message: '下载完成，已通过 SHA-256 校验并绑定',
-      });
-    } catch (e) {
-      const gate = asGateError(e);
-      setError(gate);
+  const handleDownloadVariant = useCallback(
+    async (boardId: string, variantName: string, totalBytes: number) => {
+      setError(null);
+      setBusy('正在下载并校验 ' + variantName + '…');
       setDownloadProgress({
         boardId,
         variantName,
         downloadedBytes: 0,
         totalBytes,
-        phase: 'error',
-        message: gate.message + (gate.detail ? '：' + gate.detail : ''),
+        phase: 'starting',
+        message: '准备开始下载…',
       });
-    } finally {
-      setBusy(null);
-    }
-  }, [mirrorId]);
+      try {
+        setSnap(await invokeDownloadVariant(boardId, variantName, mirrorId));
+        setDownloadProgress({
+          boardId,
+          variantName,
+          downloadedBytes: totalBytes,
+          totalBytes,
+          phase: 'done',
+          message: '下载完成，已通过 SHA-256 校验并绑定',
+        });
+      } catch (e) {
+        const gate = asGateError(e);
+        setError(gate);
+        setDownloadProgress({
+          boardId,
+          variantName,
+          downloadedBytes: 0,
+          totalBytes,
+          phase: 'error',
+          message: gate.message + (gate.detail ? '：' + gate.detail : ''),
+        });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [mirrorId]
+  );
 
   const handleOpenDownloadDir = async () => {
     try {
       await invokeOpenDownloadDirectory();
     } catch (e) {
       setError(asGateError(e));
+    }
+  };
+
+  const handleOpenBackupDir = async () => {
+    try {
+      await invokeOpenBackupDirectory();
+    } catch (e) {
+      setError(asGateError(e));
+    }
+  };
+
+  const handleExportDiag = async () => {
+    setDiagNotice(null);
+    setError(null);
+    try {
+      const out = await invokeExportDiagnosticReport();
+      if (out) setDiagNotice(`诊断报告已保存到 ${out}`);
+    } catch (e) {
+      setError(asGateError(e));
+    }
+  };
+
+  const handleCopySummary = async () => {
+    if (!snap) return;
+    const lines = [
+      `SnowMod 助手 v${env?.appVersion ?? '0.3.0'}`,
+      probe ? `主板: ${probe.vendor} ${probe.boardModel} | $FID: ${probe.fid ?? '-'} | 内存: ${probe.memorySummary}` : '',
+      probe ? `CPU: ${probe.cpuModel} (${probe.socketCount} 路) | ME: ${probe.meVersion} (${probe.meStatus})` : '',
+      snap.artifact ? `目标固件: ${snap.artifact.fileName} (${snap.artifact.imageKind}, SHA-256 ${shortHash(snap.artifact.sha256)})` : '',
+      snap.backup ? `备份: ${snap.backup.path} (${snap.backup.scope})` : '',
+      snap.flash ? `刷写结果: success=${snap.flash.success}, verified=${snap.flash.verified}` : '',
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 1600);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -460,6 +632,18 @@ export default function App() {
     }
   };
 
+  const effectiveMcLevel =
+    microcode && microcode.dllState !== 'MISSING_DANGER' && turboSample?.likelyUnlocked
+      ? 'ok'
+      : microcode?.verdictLevel ?? 'info';
+
+  const effectiveMcTitle =
+    microcode && microcode.dllState !== 'MISSING_DANGER' && turboSample?.likelyUnlocked
+      ? `实测已生效 · 全核 ${(turboSample.peakAllCoreMhz / 1000).toFixed(2)} GHz（鸡血全核生效）`
+      : microcode?.verdictTitle ?? '';
+
+  const meInfo = ME_STATUS_LABEL[probe?.meStatus ?? 'UNKNOWN'] ?? ME_STATUS_LABEL.UNKNOWN;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white px-6 pt-4">
@@ -474,12 +658,28 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  invokeOpenExternalUrl(RELEASE_URL).catch((e) => setError(asGateError(e)));
+                  invokeOpenExternalUrl(latestRelease?.releaseUrl ?? RELEASE_URL).catch((e) =>
+                    setError(asGateError(e))
+                  );
                 }}
-                title="点击查看 GitHub Release 更新"
-                className="rounded bg-slate-100 px-2 py-1 font-mono text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                title={
+                  latestRelease?.hasUpdate
+                    ? `发现新版本 v${latestRelease.latestVersion}，点击前往下载`
+                    : '点击查看 GitHub Release 更新'
+                }
+                className={
+                  'inline-flex items-center gap-1.5 rounded px-2 py-1 font-mono ' +
+                  (latestRelease?.hasUpdate
+                    ? 'border border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                    : 'bg-slate-100 text-slate-600 hover:bg-blue-50 hover:text-blue-700')
+                }
               >
                 v{env?.appVersion ?? '0.3.0'} ↗
+                {latestRelease?.hasUpdate && (
+                  <span className="inline-flex items-center gap-1 rounded bg-blue-700 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-white">
+                    新版 v{latestRelease.latestVersion}
+                  </span>
+                )}
               </button>
               {env && (
                 env.isAdmin ? (
@@ -502,9 +702,10 @@ export default function App() {
                 <button
                   key={tab.id}
                   type="button"
+                  disabled={Boolean(busy)}
                   onClick={() => setActiveTab(tab.id)}
                   className={
-                    'inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ' +
+                    'inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ' +
                     (active
                       ? 'border-blue-700 text-blue-800'
                       : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800')
@@ -519,6 +720,12 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-4 p-6">
+        {closeBlockedNotice && (
+          <div className="flex items-center gap-2 rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-red-600" />
+            <span>{closeBlockedNotice}</span>
+          </div>
+        )}
         {isProbing && (
           <div className="flex flex-col items-center justify-center rounded-xl border-2 border-blue-300 bg-blue-50/95 px-6 py-8 text-center shadow-sm">
             <Loader2 className="h-10 w-10 animate-spin text-blue-600" />
@@ -526,7 +733,7 @@ export default function App() {
               正在只读硬件检测…
             </div>
             <div className="mt-1.5 text-xs text-blue-800">
-              正在安全读取主板 SMBIOS、SPI 闪存芯片、$FID 指纹与处理器微码状态（纯只读，不会写入任何数据）
+              正在安全读取主板 SMBIOS、SPI 闪存芯片、$FID 指纹与当前 BIOS 状态（纯只读，不会写入任何数据）
             </div>
             {operationProgress && <OperationProgressMeter progress={operationProgress} />}
           </div>
@@ -553,13 +760,15 @@ export default function App() {
           </div>
         )}
         {error && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div><div className="font-semibold">{error.code}</div>{error.message}{error.detail ? ' · ' + error.detail : ''}</div>
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-900">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold">{error.message}</div>
+              {error.detail && <div className="mt-1 break-all text-red-800">{error.detail}</div>}
+              <div className="mt-1 font-mono text-[10px] text-red-500">错误码：{error.code}</div>
+            </div>
           </div>
         )}
-
-        <PageHelp content={PAGE_HELP.global} showGlossary />
 
         {activeTab === 'flash' ? (
           <>
@@ -579,7 +788,8 @@ export default function App() {
                           : 'bg-slate-100 text-slate-500 hover:bg-slate-200')
                     }
                   >
-                    {flashStep === i ? '● ' : stepReached(snap, i) ? '✓ ' : '○ '}{name}
+                    {flashStep === i ? '● ' : stepReached(snap, i) ? '✓ ' : '○ '}
+                    {name}
                   </button>
                 ))}
                 <span className="ml-auto text-[11px] text-slate-400">点击页面切换</span>
@@ -592,512 +802,1007 @@ export default function App() {
                 </div>
               ) : (
                 <p className="mt-3 text-sm font-semibold text-blue-800">
-                  {isProbing ? '正在只读硬件检测…' : (snap ? STAGE_LABEL[snap.stage] ?? snap.stage : '正在读取会话…')}
+                  {isProbing
+                    ? '正在只读硬件检测…'
+                    : snap
+                      ? STAGE_LABEL[snap.stage] ?? snap.stage
+                      : '正在读取会话…'}
                   {snap && !busy ? ' · 下一步：' + snap.nextAction : ''}
                 </p>
               )}
             </section>
 
-            <PageHelp content={PAGE_HELP.flashOverview} />
-            <PageHelp key={flashStep} content={FLASH_PAGE_HELP[flashStep] ?? PAGE_HELP.flashOverview} />
+            <PageHelp
+              key={flashStep}
+              content={FLASH_PAGE_HELP[flashStep] ?? PAGE_HELP.flashOverview}
+              showGlossary
+            />
 
             {!snap && !error && <p className="text-sm text-slate-500">正在初始化硬件检测环境…</p>}
 
             {snap && (
               <>
-            {flashStep === 0 && (
-              <>
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">01 · 硬件与微码检测（只读）</h2>
-                <button
-                  type="button"
-                  disabled={!!busy || isProbing}
-                  onClick={handleProbeHardware}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                >
-                  <RefreshCw className={'h-3.5 w-3.5' + (isProbing ? ' animate-spin' : '')} /> 重新检测
-                </button>
-              </div>
-              {probe ? (
-                <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-xs md:grid-cols-4">
-                  <div><div className="text-slate-500">主板</div><div className="font-semibold">{probe.vendor} {probe.boardModel}</div></div>
-                  <div><div className="text-slate-500">$FID</div><div className="font-mono font-semibold text-blue-700">{probe.fid ?? '未读到'}</div></div>
-                  <div><div className="text-slate-500">ME / FD</div><div className="font-mono">{probe.meVersion} · {probe.meStatus}</div></div>
-                  <div><div className="text-slate-500">BIOS / CPU</div><div>{probe.biosVersion} · {probe.cpuModel}</div></div>
-                  <div><div className="text-slate-500">SPI</div><div>{probe.spiChip}</div></div>
-                  <div><div className="text-slate-500">拓扑</div><div>{probe.topology} · {probe.socketCount} socket</div></div>
-                  <div><div className="text-slate-500">内存</div><div>{probe.memorySummary}</div></div>
-                  <div><div className="text-slate-500">检测时间</div><div>{probe.probedAt}</div></div>
-                </div>
-              ) : <p className="mt-2 text-xs text-slate-500">尚未检测。点击右上角按钮开始（只读）。</p>}
-              {microcode && (
-                <div className={'mt-3 rounded-md border p-3 text-xs ' + (MC_PANEL_STYLE[microcode.verdictLevel] ?? MC_PANEL_STYLE.info)}>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1.5">
+                {flashStep === 0 && (
+                  <section className="rounded-lg border border-slate-200 bg-white p-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold">01 · 硬件与微码检测（只读）</h2>
+                      <button
+                        type="button"
+                        disabled={!!busy || isProbing}
+                        onClick={handleProbeHardware}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        <RefreshCw className={'h-3.5 w-3.5' + (isProbing ? ' animate-spin' : '')} /> 重新检测
+                      </button>
+                    </div>
+                    {probe ? (
+                      <>
+                        <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs md:grid-cols-4">
+                          <div>
+                            <div className="text-slate-500">主板</div>
+                            <div className="font-semibold">
+                              {probe.vendor} {probe.boardModel}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">$FID 指纹</div>
+                            <div className="font-mono font-semibold text-blue-700">
+                              {probe.fid ?? '未读到'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">ME / FD</div>
+                            <div className="font-mono">
+                              {probe.meVersion} ·{' '}
+                              <span className={'font-sans font-medium ' + meInfo.tone}>{meInfo.text}</span>
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">BIOS / CPU</div>
+                            <div>
+                              {probe.biosVersion} · {probe.cpuModel}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">SPI 闪存芯片</div>
+                            <div>{probe.spiChipDisplay ?? probe.spiChip}</div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">插槽拓扑</div>
+                            <div>
+                              {probe.socketCount >= 2
+                                ? `双路（${probe.socketCount} 颗 CPU）`
+                                : `单路（${probe.socketCount || 1} 颗 CPU）`}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">内存规格</div>
+                            <div>{probe.memorySummary}</div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">检测时间</div>
+                            <div>{probe.probedAt}</div>
+                          </div>
+                        </div>
+                        {probe.currentBiosHas306f2 !== null && (
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-slate-800">当前在用 BIOS 实查</span>
+                              <span
+                                className={
+                                  'rounded px-1.5 py-0.5 text-[11px] font-medium ' +
+                                  (probe.currentBiosHas306f2
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800')
+                                }
+                              >
+                                {probe.currentBiosHas306f2 ? '含 0x306F2 微码' : '已移除 0x306F2'}
+                              </span>
+                              {probe.currentBiosTurboSummary && (
+                                <span className="text-slate-700">{probe.currentBiosTurboSummary}</span>
+                              )}
+                              {probe.currentBiosRebarMode && (
+                                <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 border border-slate-200">
+                                  ReBAR: {probe.currentBiosRebarMode}
+                                </span>
+                              )}
+                            </div>
+                            {probe.probeDumpPath && (
+                              <button
+                                type="button"
+                                onClick={() => openWorkbenchTab('bios_setup', probe.probeDumpPath ?? undefined)}
+                                className="rounded border border-blue-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-50"
+                              >
+                                查看当前 BIOS 详情
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="mt-2 text-xs text-slate-500">尚未检测。点击右上角按钮开始（只读）。</p>
+                    )}
+                    {microcode && (
+                      <div
+                        className={
+                          'mt-3 rounded-md border p-3 text-xs ' +
+                          (MC_PANEL_STYLE[effectiveMcLevel] ?? MC_PANEL_STYLE.info)
+                        }
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Cpu className="h-4 w-4 text-slate-700" />
+                              <span className="font-semibold text-slate-900">微码与鸡血状态自检</span>
+                              <span
+                                className={
+                                  'rounded px-2 py-0.5 text-[11px] font-medium ' +
+                                  (MC_PILL_STYLE[effectiveMcLevel] ?? MC_PILL_STYLE.info)
+                                }
+                              >
+                                {effectiveMcTitle}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-700">
+                              <span className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5">
+                                CPUID {microcode.cpuidSignature ?? '未知'}
+                              </span>
+                              <span
+                                className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5"
+                                title="Windows 注册表 Previous Update Revision：上次记录值，不是 MSR 0x8B 实测"
+                              >
+                                上次记录微码 {microcode.biosMicrocodeRev ?? '未知'}
+                              </span>
+                              <span className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5">
+                                系统实时微码 {microcode.liveMicrocodeRev ?? '未知'}
+                              </span>
+                              <span className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5">
+                                DLL：{DLL_STATE_LABEL[microcode.dllState] ?? microcode.dllState}
+                              </span>
+                            </div>
+                            <p className="text-slate-700">
+                              {turboSample?.likelyUnlocked && microcode.dllState !== 'MISSING_DANGER'
+                                ? '实测全核睿频已拉升，当前鸡血全核已正常生效；上方注册表读数非零不影响已生效的倍频。'
+                                : microcode.verdictDetail}
+                            </p>
+                            <details className="text-[11px] text-slate-500">
+                              <summary className="cursor-pointer select-none hover:text-slate-700">
+                                为什么注册表微码读数非零，但鸡血依然有效？
+                              </summary>
+                              <p className="mt-1 leading-relaxed">
+                                A134C001 的 0x306F2 门控只在开机 DXE 阶段读取一次 MSR 0x8B。只要冷启动时 BIOS 内没有 0x306F2 微码，门控先通过并写入倍频后，Windows 启动后期再加载微码也无法回退已生效的倍频。判断鸡血是否生效以「测全核睿频 (2s)」实测为准。
+                              </p>
+                            </details>
+                            {microcode.needsReboot && (
+                              <p className="font-medium text-amber-800">
+                                提示：系统微码策略变更需重启 Windows 后生效。
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {microcode.dllState === 'MISSING_DANGER' ? (
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => handleMicrocodeAction('repair')}
+                                className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                              >
+                                修复缺失微码 DLL
+                              </button>
+                            ) : microcode.dllState === 'BYPASSED_SIGNED' ? (
+                              <button
+                                type="button"
+                                disabled={!!busy}
+                                onClick={() => handleMicrocodeAction('restore')}
+                                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                还原原厂 Intel 微码
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!!busy || microcode.cpuArchKind === 'BROADWELL_EP_V4'}
+                                title={
+                                  microcode.cpuArchKind === 'BROADWELL_EP_V4'
+                                    ? 'E5 v4 不适用 0x306F2 鸡血微码旁路'
+                                    : '使用微软签名 mcupdate_AuthenticAMD.dll 原位安全替换'
+                                }
+                                onClick={() => handleMicrocodeAction('enable')}
+                                className={
+                                  'rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50 ' +
+                                  (microcode.recommendedAction === 'ENABLE_BYPASS'
+                                    ? 'bg-amber-600 text-white hover:bg-amber-700'
+                                    : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50')
+                                }
+                              >
+                                启用微码安全旁路
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={handleSampleTurbo}
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                            >
+                              <Gauge className="h-3.5 w-3.5" /> 测全核睿频 (2s)
+                            </button>
+                          </div>
+                        </div>
+                        {turboSample && (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[11px]">
+                            <span
+                              className={
+                                turboSample.likelyUnlocked
+                                  ? 'font-medium text-emerald-800'
+                                  : 'font-medium text-slate-700'
+                              }
+                            >
+                              {turboSample.likelyUnlocked ? '实测优先：' : ''}
+                              {turboSample.summary}
+                            </span>
+                            <span className="font-mono text-slate-400">实测于 {turboSample.sampledAt}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {probe?.rawFptOutput && (
+                      <details className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                        <summary className="cursor-pointer font-medium text-slate-700">
+                          查看 FPTW64 原始输出
+                        </summary>
+                        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-slate-600">
+                          {probe.rawFptOutput}
+                        </pre>
+                      </details>
+                    )}
+                  </section>
+                )}
+
+                {flashStep === 1 && (
+                  <section className="rounded-lg border border-slate-200 bg-white p-4">
+                    <h2 className="text-sm font-semibold">02 · 选择目标固件（在线库 / 本地文件）</h2>
+                    {downloadProgress && (
+                      <div
+                        className={
+                          'mt-3 rounded-md border px-3 py-2 text-xs ' +
+                          (downloadProgress.phase === 'error'
+                            ? 'border-red-300 bg-red-50 text-red-900'
+                            : downloadProgress.phase === 'done'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                              : 'border-blue-300 bg-blue-50 text-blue-900')
+                        }
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            {downloadProgress.phase === 'error'
+                              ? '下载失败'
+                              : downloadProgress.phase === 'done'
+                                ? '下载完成'
+                                : '下载进度'}
+                            ：{downloadProgress.variantName}
+                          </span>
+                          {(downloadProgress.phase === 'downloading' ||
+                            downloadProgress.phase === 'verifying') && (
+                            <span className="font-mono">
+                              {formatBytes(downloadProgress.downloadedBytes)} /{' '}
+                              {formatBytes(downloadProgress.totalBytes)} · {downloadPercent}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 h-2 w-full overflow-hidden rounded bg-white/70">
+                          <div
+                            className={
+                              'h-full ' +
+                              (downloadProgress.phase === 'error'
+                                ? 'bg-red-500'
+                                : downloadProgress.phase === 'done'
+                                  ? 'bg-emerald-600'
+                                  : 'bg-blue-600')
+                            }
+                            style={{
+                              width: downloadProgress.phase === 'error' ? '100%' : downloadPercent + '%',
+                            }}
+                          />
+                        </div>
+                        <div className="mt-1">{downloadProgress.message}</div>
+                        {downloadProgress.phase === 'done' && (
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px]">
+                              保存位置：{snap?.artifact?.path ?? env?.downloadDir ?? ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleOpenDownloadDir}
+                              className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50"
+                            >
+                              打开目录
+                            </button>
+                          </div>
+                        )}
+                        {downloadProgress.phase === 'error' && (
+                          <div className="mt-1 text-[11px] font-medium">
+                            请更换 GitHub 线路或检查网络后重试；也可点击下方「选择本地固件…」手动绑定。
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className="mt-3 rounded-md border border-blue-200 bg-blue-50/40 p-3 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Cpu className="h-4 w-4 text-slate-700" />
-                        <span className="font-semibold text-slate-900">微码与鸡血状态自检</span>
-                        <span className={'rounded px-2 py-0.5 text-[11px] font-medium ' + (MC_PILL_STYLE[microcode.verdictLevel] ?? MC_PILL_STYLE.info)}>
-                          {microcode.verdictTitle}
+                        <span className="font-semibold">SnowMod 在线固件库</span>
+                        <span className="text-slate-500">
+                          {manifest
+                            ? `已收录 ${manifest.boardCount} 款主板 · 清单日期 ${formatManifestDate(manifest.generatedAt)}`
+                            : '未加载'}
                         </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2 font-mono text-[11px] text-slate-700">
-                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
-                          CPUID {microcode.cpuidSignature ?? '未知'}
-                        </span>
-                        <span
-                          className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200"
-                          title="Windows 注册表 Previous Update Revision：上次记录值，不是 MSR 0x8B 实测，也不代表 BIOS 固件里还含 0x306F2"
+                        <input
+                          value={manifestFilter}
+                          onChange={(e) => setManifestFilter(e.target.value)}
+                          placeholder="筛选板型 / $FID"
+                          className="rounded border border-slate-300 bg-white px-2 py-1"
+                        />
+                        {probe?.fid && (
+                          <label className="flex items-center gap-1 text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={onlySameFid}
+                              onChange={(e) => setOnlySameFid(e.target.checked)}
+                            />
+                            仅看同 $FID
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={handleRefreshManifest}
+                          className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50"
                         >
-                          上次记录微码 {microcode.biosMicrocodeRev ?? '未知'}
-                        </span>
-                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
-                          系统实时微码 {microcode.liveMicrocodeRev ?? '未知'}
-                        </span>
-                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-slate-200">
-                          DLL：{DLL_STATE_LABEL[microcode.dllState] ?? microcode.dllState}
-                        </span>
+                          刷新在线清单
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleOpenDownloadDir}
+                          title={env?.downloadDir ? '下载目录：' + env.downloadDir : undefined}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50"
+                        >
+                          打开目录
+                        </button>
                       </div>
-                      <p className="text-slate-700">{microcode.verdictDetail}</p>
-                      <p className="text-[11px] text-slate-500">
-                        微码读数是 Windows 注册表记录值，不是 A134C001 0x306F2 门控的实测：冷启时门控可能已先通过并写入倍频，之后 Windows 再加载微码也不影响已生效的鸡血。是否已鸡血请以「测全核睿频 (2s)」的实测结果为准。
-                      </p>
-                      {microcode.needsReboot && (
-                        <p className="font-medium text-amber-800">提示：系统微码策略变更需重启 Windows 后生效。</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-700">GitHub 下载线路</span>
+                        <select
+                          value={mirrorId}
+                          onChange={(e) => setMirrorId(e.target.value)}
+                          className="rounded border border-slate-300 bg-white px-2 py-1"
+                        >
+                          <option value="auto">自动测速（选最优）</option>
+                          {mirrors.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleProbeGithubMirrors}
+                          disabled={mirrorProbing}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          {mirrorProbing ? '测速中…' : '测速并选最优'}
+                        </button>
+                        {mirrorProbing && operationProgress && (
+                          <OperationProgressMeter progress={operationProgress} />
+                        )}
+                        {bestMirror && (
+                          <span className="text-[11px] text-emerald-700">
+                            最优：{bestMirror.name} · {bestMirror.latencyMs} ms
+                          </span>
+                        )}
+                        {mirrorProbes.length > 0 && (
+                          <span className="flex flex-wrap gap-1 text-[11px]">
+                            {mirrorProbes.map((p) => (
+                              <span
+                                key={p.id}
+                                title={p.detail}
+                                className={
+                                  'rounded border px-1.5 py-0.5 ' +
+                                  (p.ok
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                    : 'border-slate-200 bg-slate-50 text-slate-400')
+                                }
+                              >
+                                {p.name} {p.ok ? p.latencyMs + 'ms' : '×'}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </div>
+                      {sameFidCandidates.length > 1 && (
+                        <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+                          <div className="font-semibold">
+                            检测到 {sameFidCandidates.length} 款主板共用 $FID「{probe?.fid}」，请按主板 PCB 丝印与内存类型仔细区分：
+                          </div>
+                          <div className="mt-1.5 grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                            {sameFidCandidates.map((cand) => (
+                              <button
+                                key={cand.id}
+                                type="button"
+                                onClick={() => {
+                                  setUserTouchedBoard(true);
+                                  setSelectedBoardId(cand.id);
+                                }}
+                                className={
+                                  'rounded border px-2 py-1.5 text-left transition ' +
+                                  (selectedBoardId === cand.id
+                                    ? 'border-amber-600 bg-white font-semibold'
+                                    : 'border-amber-200 bg-white/70 hover:bg-white')
+                                }
+                              >
+                                <div>
+                                  {cand.name}{' '}
+                                  {cand.expectedMemory ? `(${cand.expectedMemory})` : ''}
+                                </div>
+                                {cand.pcbCheckNote && (
+                                  <div className="text-[10px] font-normal text-amber-800">
+                                    {cand.pcbCheckNote}
+                                  </div>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {manifest && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <select
+                            value={selectedBoardId}
+                            onChange={(e) => {
+                              setUserTouchedBoard(true);
+                              setSelectedBoardId(e.target.value);
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2 py-1"
+                          >
+                            <option value="">-- 选择匹配板型（{visibleBoards.length}）--</option>
+                            {visibleBoards.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name} · {b.fid ?? '无FID'}
+                                {isSameFid(b.fid) ? ' · [同 $FID]' : ''}
+                              </option>
+                            ))}
+                          </select>
+                          {selectedBoard && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-slate-600">
+                              <span
+                                className={
+                                  'rounded px-1.5 py-0.5 text-[11px] font-medium ' +
+                                  (BOARD_STATUS_LABEL[selectedBoard.status]?.style ??
+                                    'bg-slate-200 text-slate-700')
+                                }
+                              >
+                                {BOARD_STATUS_LABEL[selectedBoard.status]?.text ?? selectedBoard.status}
+                              </span>
+                              {selectedBoard.expectedMemory && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
+                                  {MEMORY_LABEL[selectedBoard.expectedMemory] ??
+                                    selectedBoard.expectedMemory}
+                                </span>
+                              )}
+                              {selectedBoard.pcbCheckNote && <span>{selectedBoard.pcbCheckNote}</span>}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {selectedBoard && selectedBoard.sharedFidSiblings.length > 0 && (
+                        <div className="mt-2 rounded border border-amber-200 bg-amber-50/90 px-2.5 py-1.5 text-[11px] text-amber-900">
+                          注意：此板型与 {selectedBoard.sharedFidSiblings.join('、')} 共用同一 $FID，下载前请肉眼核对主板 PCB 丝印与内存槽（DDR3/DDR4）。
+                        </div>
+                      )}
+                      {selectedBoard && (
+                        <div className="mt-3 space-y-3">
+                          {groupBoardVariants(selectedBoard.variants).map((grp) => (
+                            <div key={grp.key} className="space-y-1.5">
+                              <div className="flex flex-wrap items-baseline gap-2">
+                                <span className="font-semibold text-slate-800">{grp.title}</span>
+                                <span className="text-[11px] text-slate-500">{grp.subtitle}</span>
+                              </div>
+                              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                {grp.items.map(({ variant, title, hint, badges }) => (
+                                  <button
+                                    key={variant.name}
+                                    type="button"
+                                    disabled={!!busy}
+                                    onClick={() =>
+                                      handleDownloadVariant(selectedBoard.id, variant.name, variant.size)
+                                    }
+                                    className="flex flex-col items-start rounded-md border border-blue-200 bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50"
+                                  >
+                                    <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                                      <span className="font-semibold text-slate-900">{title}</span>
+                                      <div className="flex flex-wrap gap-1">
+                                        {badges.map((badge) => (
+                                          <span
+                                            key={badge.text}
+                                            className={
+                                              'rounded px-1.5 py-0.5 text-[10px] font-medium ' +
+                                              BADGE_STYLE[badge.tone]
+                                            }
+                                          >
+                                            {badge.text}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                    <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
+                                    <div className="mt-1 font-mono text-[11px] text-slate-400">
+                                      {variant.name} · {formatBytes(variant.size)}
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {microcode.dllState === 'MISSING_DANGER' ? (
-                        <button
-                          type="button"
-                          disabled={!!busy}
-                          onClick={() => handleMicrocodeAction('repair')}
-                          className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                        >
-                          修复缺失微码 DLL
-                        </button>
-                      ) : microcode.dllState === 'BYPASSED_SIGNED' ? (
-                        <button
-                          type="button"
-                          disabled={!!busy}
-                          onClick={() => handleMicrocodeAction('restore')}
-                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          还原原厂 Intel 微码
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={!!busy || microcode.cpuArchKind === 'BROADWELL_EP_V4'}
-                          title={microcode.cpuArchKind === 'BROADWELL_EP_V4' ? 'E5 v4 不适用 0x306F2 鸡血微码旁路' : '使用微软签名 mcupdate_AuthenticAMD.dll 原位安全替换'}
-                          onClick={() => handleMicrocodeAction('enable')}
-                          className={
-                            'rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50 ' +
-                            (microcode.recommendedAction === 'ENABLE_BYPASS'
-                              ? 'bg-amber-600 text-white hover:bg-amber-700'
-                              : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50')
-                          }
-                        >
-                          启用微码安全旁路
-                        </button>
-                      )}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         disabled={!!busy}
-                        onClick={handleSampleTurbo}
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                        onClick={handlePickLocalFile}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
                       >
-                        <Gauge className="h-3.5 w-3.5" /> 测全核睿频 (2s)
+                        <FolderOpen className="h-3.5 w-3.5" /> 选择本地固件…
+                      </button>
+                      <input
+                        value={fwPath}
+                        onChange={(e) => setFwPath(e.target.value)}
+                        placeholder="也可直接粘贴 .bin / .rom 完整路径"
+                        className="min-w-72 flex-1 rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={!!busy || !fwPath.trim()}
+                        onClick={() =>
+                          run('正在校验固件并绑定…', () => invokeBindArtifact(fwPath.trim()))
+                        }
+                        className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        校验并绑定
                       </button>
                     </div>
-                  </div>
-                  {turboSample && (
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[11px]">
-                      <span className={turboSample.likelyUnlocked ? 'font-medium text-emerald-800' : 'font-medium text-slate-700'}>
-                        {turboSample.likelyUnlocked ? '实测优先：' : ''}{turboSample.summary}
-                      </span>
-                      <span className="font-mono text-slate-400">实测于 {turboSample.sampledAt}</span>
-                    </div>
-                  )}
-                  {turboSample?.likelyUnlocked && microcode.verdictLevel !== 'ok' && (
-                    <p className="mt-1 text-[11px] font-medium text-emerald-800">
-                      实测全核睿频已拉升 → 鸡血已生效（即使微码读数非零）；上方的微码读数是注册表记录，不是门控判据。
-                    </p>
-                  )}
-                </div>
-              )}
-              {probe?.rawFptOutput && (
-                <details className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                  <summary className="cursor-pointer font-medium text-slate-700">查看 FPTW64 原始输出</summary>
-                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-slate-600">{probe.rawFptOutput}</pre>
-                </details>
-              )}
-            </section>
-
-              </>
-            )}
-
-            {flashStep === 1 && (
-              <>
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">02 · 选择目标固件（在线库 / 本地文件）</h2>
-              {downloadProgress && (
-                <div
-                  className={
-                    'mt-3 rounded-md border px-3 py-2 text-xs ' +
-                    (downloadProgress.phase === 'error'
-                      ? 'border-red-300 bg-red-50 text-red-900'
-                      : downloadProgress.phase === 'done'
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                        : 'border-blue-300 bg-blue-50 text-blue-900')
-                  }
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold">
-                      {downloadProgress.phase === 'error'
-                        ? '下载失败'
-                        : downloadProgress.phase === 'done'
-                          ? '下载完成'
-                          : '下载进度'}
-                      ：{downloadProgress.variantName}
-                    </span>
-                    {(downloadProgress.phase === 'downloading' || downloadProgress.phase === 'verifying') && (
-                      <span className="font-mono">
-                        {formatBytes(downloadProgress.downloadedBytes)} / {formatBytes(downloadProgress.totalBytes)} · {downloadPercent}%
-                      </span>
+                    {snap.artifact && (
+                      <div className="mt-3 rounded-md bg-slate-50 p-3 text-xs">
+                        <div className="space-y-0.5 font-mono">
+                          <div>
+                            {snap.artifact.fileName} · {formatBytes(snap.artifact.sizeBytes)} ·{' '}
+                            <span className="font-sans font-medium text-blue-800">
+                              {imageKindText(snap.artifact.imageKind)}
+                            </span>
+                          </div>
+                          <div>SHA-256 {shortHash(snap.artifact.sha256)}</div>
+                          <div>
+                            $FID {snap.artifact.detectedFid ?? '未检出'} ·{' '}
+                            {snap.artifact.fidOffsetHex ?? '—'}
+                          </div>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openWorkbenchTab('bios_setup', snap.artifact?.path)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" /> 查看 BIOS 信息与菜单预设
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openWorkbenchTab('logo', snap.artifact?.path)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                          >
+                            <ImageIcon className="h-3.5 w-3.5" /> 修改开机 Logo
+                          </button>
+                        </div>
+                      </div>
                     )}
-                  </div>
-                  <div className="mt-1 h-2 w-full overflow-hidden rounded bg-white/70">
-                    <div
-                      className={
-                        'h-full ' +
-                        (downloadProgress.phase === 'error'
-                          ? 'bg-red-500'
-                          : downloadProgress.phase === 'done'
-                            ? 'bg-emerald-600'
-                            : 'bg-blue-600')
-                      }
-                      style={{ width: downloadProgress.phase === 'error' ? '100%' : downloadPercent + '%' }}
-                    />
-                  </div>
-                  <div className="mt-1">{downloadProgress.message}</div>
-                  {downloadProgress.phase === 'done' && (
-                    <div className="mt-1 flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px]">保存位置：{snap?.artifact?.path ?? env?.downloadDir ?? ''}</span>
-                      <button type="button" onClick={handleOpenDownloadDir} className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50">打开目录</button>
+                  </section>
+                )}
+
+                {flashStep === 2 && (
+                  <section className="rounded-lg border border-slate-200 bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold">
+                          03 · 备份当前 BIOS（双向校验防坏读）
+                        </h2>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          当前刷写范围：
+                          {snap.flashMode === 'FULL'
+                            ? '整片 16 MB（需要 16 MB 整片备份以保护 IFD/ME 与网卡 MAC）'
+                            : '仅 BIOS 区 8 MB（保留原机 ME 与网卡 MAC）'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleOpenBackupDir}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" /> 打开备份目录
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!!busy || !probe}
+                          onClick={() =>
+                            run('正在备份当前 BIOS 并双向校验…', () => invokeBackupOriginalBios(true))
+                          }
+                          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          {snap.backup ? '重新执行备份并校验' : '执行备份并双向校验'}
+                        </button>
+                      </div>
                     </div>
-                  )}
-                  {downloadProgress.phase === 'error' && (
-                    <div className="mt-1 text-[11px] font-medium">
-                      请检查网络连接后重试；若仍失败，可点击「选择本地固件…」手动选择已下载好的固件文件。
-                    </div>
-                  )}
-                </div>
-              )}
-              <div className="mt-3 rounded-md border border-blue-200 bg-blue-50/40 p-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold">官方固件库</span>
-                  <span className="text-slate-500">{manifest ? '已收录 ' + manifest.boardCount + ' 款主板' : '未加载'}</span>
-                  <input value={manifestFilter} onChange={(e) => setManifestFilter(e.target.value)} placeholder="筛选板型 / $FID" className="rounded border border-slate-300 px-2 py-1" />
-                  {probe?.fid && (
-                    <label className="flex items-center gap-1 text-slate-600">
-                      <input type="checkbox" checked={onlySameFid} onChange={(e) => setOnlySameFid(e.target.checked)} />
-                      仅看同 $FID
-                    </label>
-                  )}
-                  <button type="button" disabled={!!busy} onClick={handleRefreshManifest} className="rounded bg-slate-900 px-2 py-1 text-white disabled:opacity-50">刷新在线清单</button>
-                  <button type="button" onClick={handleOpenDownloadDir} title={env?.downloadDir ? '下载目录：' + env.downloadDir : undefined} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50">打开目录</button>
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-slate-700">GitHub 下载线路</span>
-                  <select value={mirrorId} onChange={(e) => setMirrorId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
-                    <option value="auto">自动测速（选最优）</option>
-                    {mirrors.map((m) => (
-                      <option key={m.id} value={m.id}>{m.name}</option>
-                    ))}
-                  </select>
-                  <button type="button" onClick={handleProbeGithubMirrors} disabled={mirrorProbing} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-                    {mirrorProbing ? '测速中…' : '测速并选最优'}
-                  </button>
-                  {mirrorProbing && operationProgress && <OperationProgressMeter progress={operationProgress} />}
-                  {bestMirror && <span className="text-[11px] text-emerald-700">最优：{bestMirror.name} · {bestMirror.latencyMs} ms</span>}
-                  {mirrorProbes.length > 0 && (
-                    <span className="flex flex-wrap gap-1 text-[11px]">
-                      {mirrorProbes.map((p) => (
-                        <span key={p.id} title={p.detail} className={'rounded border px-1.5 py-0.5 ' + (p.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-400')}>
-                          {p.name} {p.ok ? p.latencyMs + 'ms' : '×'}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                  <span className="text-[11px] text-slate-500">下载 / 在线清单等 GitHub 链接按此线路访问；自动测速会实测并选延迟最低的可用线路。</span>
-                </div>
-                {manifest && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <select value={selectedBoardId} onChange={(e) => setSelectedBoardId(e.target.value)} className="rounded border border-slate-300 px-2 py-1">
-                      <option value="">-- 选择匹配板型（{visibleBoards.length}）--</option>
-                      {visibleBoards.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name} · {b.fid ?? '无FID'}{isSameFid(b.fid) ? ' · [同 $FID]' : ''}
-                        </option>
-                      ))}
-                    </select>
-                    {selectedBoard && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-slate-600">
-                        <span className={'rounded px-1.5 py-0.5 text-[11px] font-medium ' + (BOARD_STATUS_LABEL[selectedBoard.status]?.style ?? 'bg-slate-200 text-slate-700')}>
-                          {BOARD_STATUS_LABEL[selectedBoard.status]?.text ?? selectedBoard.status}
-                        </span>
-                        {selectedBoard.expectedMemory && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700">
-                            {MEMORY_LABEL[selectedBoard.expectedMemory] ?? selectedBoard.expectedMemory}
+                    {snap.backup ? (
+                      <div className="mt-3 rounded-md border border-emerald-200 bg-emerald-50/50 p-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 font-medium text-emerald-900">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          <span>
+                            {snap.backup.reused
+                              ? '已自动复用本机已校验备份'
+                              : '本次备份双向 SHA-256 校验通过'}
                           </span>
+                          <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-emerald-800 border border-emerald-200">
+                            {snap.backup.scope === 'FULL' ? '16 MB 整片备份' : '8 MB BIOS 区备份'}
+                          </span>
+                        </div>
+                        <div className="mt-2 space-y-0.5 font-mono text-[11px] text-slate-700">
+                          <div className="break-all">{snap.backup.path}</div>
+                          <div className="break-all">SHA-256 {snap.backup.sha256}</div>
+                          <div>
+                            {formatBytes(snap.backup.sizeBytes)} · {snap.backup.timestamp}
+                          </div>
+                          {snap.backup.restoreBatPath && (
+                            <div className="break-all">回滚脚本 {snap.backup.restoreBatPath}</div>
+                          )}
+                        </div>
+                        {snap.flashMode === 'FULL' && snap.backup.scope !== 'FULL' && (
+                          <p className="mt-2 font-medium text-amber-800">
+                            当前已切到「整片刷写 (FULL)」模式，但当前备份仅为 8 MB BIOS 区，请点击上方按钮重新执行一次 16 MB 整片备份。
+                          </p>
                         )}
-                        {selectedBoard.pcbCheckNote && <span>{selectedBoard.pcbCheckNote}</span>}
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-xs text-slate-500">
+                        尚未备份。请点击右上角「执行备份并双向校验」（需管理员权限）。
+                      </p>
+                    )}
+                  </section>
+                )}
+
+                {flashStep === 3 && (
+                  <section className="rounded-lg border border-slate-200 bg-white p-4">
+                    <h2 className="text-sm font-semibold">04 · 刷写前安全检查与执行</h2>
+                    <ul className="mt-2 divide-y divide-slate-100">
+                      {snap.gates.map((g) => (
+                        <GateRow key={g.id} gate={g} />
+                      ))}
+                    </ul>
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-medium text-slate-700">刷写范围</span>
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('BIOS_ONLY'))}
+                        className={
+                          'rounded px-2.5 py-1 ' +
+                          (snap.flashMode === 'BIOS_ONLY'
+                            ? 'bg-blue-700 text-white'
+                            : 'bg-slate-100 text-slate-700')
+                        }
+                      >
+                        仅刷 BIOS 区（推荐，保留原机 ME 与网卡 MAC）
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!!busy || snap.meLocked}
+                        onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('FULL'))}
+                        className={
+                          'rounded px-2.5 py-1 ' +
+                          (snap.flashMode === 'FULL'
+                            ? 'bg-blue-700 text-white'
+                            : 'bg-slate-100 text-slate-700') +
+                          (snap.meLocked ? ' opacity-40' : '')
+                        }
+                      >
+                        {snap.meLocked ? '整片刷写（ME 锁或状态未知时禁用）' : '整片刷写（16 MB 完整镜像专用）'}
+                      </button>
+                    </div>
+                    {snap.artifact && !snap.fidMatched && (
+                      <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                        <div className="font-semibold">
+                          {probe?.fid && snap.artifact.detectedFid
+                            ? '$FID 随固件版本变化，跨版本 / 跨底包刷写请人工核对'
+                            : '未能自动完成双方 $FID 比对，刷写前请务必人工核对主板规格'}
+                        </div>
+                        <p className="mt-1 text-amber-800">
+                          当前主板 $FID：{probe?.fid ?? '未读到'} · 待刷固件 $FID：
+                          {snap.artifact.detectedFid ?? '未检出'}。
+                          请务必肉眼核对主板 PCB 丝印型号、芯片组与内存类型（DDR3/DDR4）与目标固件完全一致。
+                        </p>
+                        <label className="mt-2 flex items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            disabled={!!busy}
+                            checked={snap.fidOverrideAcknowledged}
+                            onChange={(e) =>
+                              run('更新跨 $FID 确认状态…', () =>
+                                invokeSetFidOverride(e.target.checked)
+                              )
+                            }
+                          />
+                          我已肉眼核对主板 PCB 丝印与硬件规格一致，确认跨 $FID 版本刷写
+                        </label>
                       </div>
                     )}
-                  </div>
-                )}
-                {selectedBoard && (
-                  <div className="mt-3 space-y-3">
-                    {groupBoardVariants(selectedBoard.variants).map((grp) => (
-                      <div key={grp.key} className="space-y-1.5">
-                        <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="font-semibold text-slate-800">{grp.title}</span>
-                          <span className="text-[11px] text-slate-500">{grp.subtitle}</span>
+                    {gatesOk && !snap.armed && !snap.flash && snap.unlockToken && (
+                      <div className="mt-3 space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs">
+                        <div>
+                          输入确认码{' '}
+                          <span className="font-mono font-semibold">{snap.unlockToken}</span> 解锁：
                         </div>
-                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                          {grp.items.map(({ variant, title, hint, badges }) => (
-                            <button
-                              key={variant.name}
-                              type="button"
-                              disabled={!!busy}
-                              onClick={() => handleDownloadVariant(selectedBoard.id, variant.name, variant.size)}
-                              className="flex flex-col items-start rounded-md border border-blue-200 bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50"
-                            >
-                              <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-semibold text-slate-900">{title}</span>
-                                <div className="flex flex-wrap gap-1">
-                                  {badges.map((badge) => (
-                                    <span key={badge.text} className={'rounded px-1.5 py-0.5 text-[10px] font-medium ' + BADGE_STYLE[badge.tone]}>
-                                      {badge.text}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                              <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
-                              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                                {variant.name} · {formatBytes(variant.size)}
-                              </div>
-                            </button>
-                          ))}
+                        <input
+                          value={typedFid}
+                          onChange={(e) => setTypedFid(e.target.value)}
+                          placeholder={snap.unlockToken}
+                          className="w-60 rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                        />
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={powerConfirmed}
+                            onChange={(e) => setPowerConfirmed(e.target.checked)}
+                          />
+                          我已确认供电稳定并退出硬件监控软件（HWiNFO / CPU-Z / 微星小飞机等）
+                        </label>
+                        <button
+                          type="button"
+                          disabled={!!busy || !typedFid || !powerConfirmed}
+                          onClick={() =>
+                            run('正在解锁刷写…', () => invokeArmFlash(typedFid, powerConfirmed))
+                          }
+                          className="rounded-md bg-blue-700 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                        >
+                          <ShieldCheck className="inline h-3.5 w-3.5" /> 解锁刷写
+                        </button>
+                      </div>
+                    )}
+                    {snap.canFlash && (
+                      <button
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() =>
+                          run('正在写入 SPI Flash — 切勿断电或关闭窗口…', invokeExecuteGuardedFlash)
+                        }
+                        className="mt-3 w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                      >
+                        执行安全刷写（{snap.flashMode === 'FULL' ? '整片 16M 模式' : '仅刷 BIOS 区 · 推荐'}）
+                      </button>
+                    )}
+                    {snap.flash && (
+                      <div
+                        className={
+                          'mt-3 rounded-md p-3 text-xs ' +
+                          (snap.flash.success && snap.flash.verified
+                            ? 'bg-emerald-50 text-emerald-900'
+                            : 'bg-red-50 text-red-900')
+                        }
+                      >
+                        <div className="font-semibold">
+                          {snap.flash.success
+                            ? snap.flash.verified
+                              ? '刷写成功 · 回读 SHA-256 一致'
+                              : '刷写命令返回成功，但回读 SHA-256 不一致 —— 切勿直接重启，请先查看输出并回滚'
+                            : '刷写失败 —— 切勿直接重启，请先用回滚脚本恢复'}
+                        </div>
+                        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px]">
+                          {snap.flash.commandLine}
+                          {'\n'}
+                          {snap.flash.stdout}
+                          {'\n'}
+                          {snap.flash.stderr}
+                        </pre>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {flashStep === 4 && (
+                  <div className="space-y-4">
+                    {snap.flash && (
+                      <section
+                        className={
+                          'rounded-lg border p-4 text-xs ' +
+                          (snap.flash.success && snap.flash.verified
+                            ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                            : 'border-red-300 bg-red-50 text-red-950')
+                        }
+                      >
+                        {snap.flash.success && snap.flash.verified ? (
+                          <>
+                            <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
+                              <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                              刷写与回读校验均已通过（{snap.flash.timestamp}）
+                            </div>
+                            <div className="mt-2 font-medium text-emerald-900">
+                              刷后必做核验清单：
+                            </div>
+                            <ul className="mt-2 space-y-1.5">
+                              {POST_FLASH_CHECKLIST.map((item, idx) => (
+                                <li key={idx} className="flex items-start gap-2">
+                                  <input
+                                    type="checkbox"
+                                    className="mt-0.5 accent-emerald-700"
+                                    checked={postChecklist[idx] ?? false}
+                                    onChange={(e) => {
+                                      const next = [...postChecklist];
+                                      next[idx] = e.target.checked;
+                                      setPostChecklist(next);
+                                    }}
+                                  />
+                                  <span>{item}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2 text-sm font-bold text-red-900">
+                              <AlertTriangle className="h-5 w-5 text-red-600" />
+                              刷写未完成或回读校验失败 —— 切勿直接重启电脑！
+                            </div>
+                            <p className="mt-2 leading-relaxed">
+                              请保持当前 Windows 开机状态，立即打开备份目录并右键以管理员身份运行{' '}
+                              <code className="font-mono font-semibold">restore_*.bat</code>{' '}
+                              把之前的备份写回主板；若已不小心重启且无法亮屏，请使用 CH341A 等编程器写回完整 16 MB 镜像。
+                            </p>
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={handleOpenBackupDir}
+                                className="inline-flex items-center gap-1 rounded-md bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800"
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" /> 打开备份目录回滚
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </section>
+                    )}
+
+                    <section className="rounded-lg border border-slate-200 bg-white p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold">05 · 刷写结果与操作日志</h2>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={handleCopySummary}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50"
+                          >
+                            {copiedSummary ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedSummary ? '已复制摘要' : '复制硬件/刷写摘要'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportDiag}
+                            className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-white hover:bg-slate-800"
+                          >
+                            <FileText className="h-3.5 w-3.5" /> 导出诊断报告 (.txt)
+                          </button>
                         </div>
                       </div>
-                    ))}
+                      {diagNotice && (
+                        <div className="mt-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900">
+                          {diagNotice}
+                        </div>
+                      )}
+                      <ul className="mt-3 space-y-1 text-xs">
+                        {snap.events.length > 0 ? (
+                          snap.events
+                            .slice()
+                            .reverse()
+                            .map((e, i) => (
+                              <li key={i}>
+                                <span className="font-mono text-slate-400">{e.time}</span>{' '}
+                                <span className="font-semibold">
+                                  {EVENT_LEVEL_LABEL[e.level] ?? e.level}
+                                </span>{' '}
+                                · {e.message}
+                              </li>
+                            ))
+                        ) : (
+                          <li className="text-slate-400">暂无操作记录</li>
+                        )}
+                      </ul>
+                    </section>
                   </div>
                 )}
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={!!busy}
-                  onClick={handlePickLocalFile}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" /> 选择本地固件…
-                </button>
-                <input
-                  value={fwPath}
-                  onChange={(e) => setFwPath(e.target.value)}
-                  placeholder="也可直接粘贴 .bin / .rom 完整路径"
-                  className="min-w-72 flex-1 rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
-                />
-                <button
-                  type="button" disabled={!!busy || !fwPath.trim()}
-                  onClick={() => run('正在校验固件并绑定…', () => invokeBindArtifact(fwPath.trim()))}
-                  className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                >校验并绑定</button>
-              </div>
-              {snap.artifact && (
-                <div className="mt-3 rounded-md bg-slate-50 p-3 text-xs">
-                  <div className="space-y-0.5 font-mono">
-                    <div>{snap.artifact.fileName} · {formatBytes(snap.artifact.sizeBytes)}</div>
-                    <div>SHA-256 {shortHash(snap.artifact.sha256)}</div>
-                    <div>$FID {snap.artifact.detectedFid ?? '未检出'} · {snap.artifact.fidOffsetHex ?? '—'}</div>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openWorkbenchTab('bios_setup', snap.artifact?.path)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5" /> 查看 BIOS 信息与菜单预设
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openWorkbenchTab('logo', snap.artifact?.path)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
-                    >
-                      <ImageIcon className="h-3.5 w-3.5" /> 修改开机 Logo
-                    </button>
-                  </div>
+
+                <div className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-sm backdrop-blur">
+                  <button
+                    type="button"
+                    onClick={() => setFlashStep((s) => Math.max(0, s - 1))}
+                    disabled={flashStep === 0}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    ← 上一步
+                  </button>
+                  <span className="font-medium text-slate-600">
+                    第 {flashStep + 1} / {STEP_NAMES.length} 步 · {STEP_NAMES[flashStep]}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFlashStep((s) => Math.min(STEP_NAMES.length - 1, s + 1))}
+                    disabled={flashStep === STEP_NAMES.length - 1}
+                    className="rounded-md bg-blue-700 px-2.5 py-1 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
+                  >
+                    下一步 →
+                  </button>
                 </div>
-              )}
-            </section>
 
-              </>
-            )}
-
-            {flashStep === 2 && (
-              <>
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">03 · 备份当前 BIOS（双次校验防坏读）</h2>
-                <button
-                  type="button" disabled={!!busy || !probe}
-                  onClick={() => run('正在原厂备份与双向校验…', () => invokeBackupOriginalBios(true))}
-                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                >执行原厂备份并双向校验</button>
-              </div>
-              {snap.backup ? (
-                <div className="mt-3 text-xs font-mono">
-                  <div>{snap.backup.path}</div>
-                  <div>SHA-256 {snap.backup.sha256}</div>
-                  <div>{formatBytes(snap.backup.sizeBytes)} · {snap.backup.timestamp}</div>
-                  {snap.backup.restoreBatPath && <div>回滚脚本 {snap.backup.restoreBatPath}</div>}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span>
+                    {env
+                      ? 'FPTW64: ' +
+                        (env.fptw64Found ? env.fptw64Path : '未找到') +
+                        (env.fptw64Found ? (env.fptw64Trusted ? ' (校验正常)' : ' (非默认指纹)') : '') +
+                        ' · 数据目录 ' +
+                        env.dataDir
+                      : '未读取运行环境'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!!busy}
+                    onClick={() => {
+                      setTypedFid('');
+                      setPowerConfirmed(false);
+                      setPostChecklist(POST_FLASH_CHECKLIST.map(() => false));
+                      setSelectedBoardId('');
+                      setUserTouchedBoard(false);
+                      setTurboSample(null);
+                      run('正在重新开始…', invokeResetSession);
+                    }}
+                    className="text-blue-700 underline"
+                  >
+                    重新开始
+                  </button>
                 </div>
-              ) : <p className="mt-2 text-xs text-slate-500">未执行。请先完成只读硬件检测（读取 SPI 需右键以管理员身份运行）。</p>}
-            </section>
-
-              </>
-            )}
-
-            {flashStep === 3 && (
-              <>
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">04 · 刷写前安全检查与执行</h2>
-              <ul className="mt-2 divide-y divide-slate-100">
-                {snap.gates.map((g) => <GateRow key={g.id} gate={g} />)}
-              </ul>
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium text-slate-700">刷写范围</span>
-                <button type="button" disabled={!!busy} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('BIOS_ONLY'))}
-                  className={'rounded px-2.5 py-1 ' + (snap.flashMode === 'BIOS_ONLY' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700')}>
-                  仅刷 BIOS 区（推荐，保留原机 ME 与网卡 MAC）
-                </button>
-                <button type="button" disabled={!!busy || snap.meLocked} onClick={() => run('切换刷写模式…', () => invokeSetFlashMode('FULL'))}
-                  className={'rounded px-2.5 py-1 ' + (snap.flashMode === 'FULL' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700') + (snap.meLocked ? ' opacity-40' : '')}>
-                  {snap.meLocked ? '整片刷写（ME 锁定时禁用）' : '整片刷写（需无 ME 锁）'}
-                </button>
-              </div>
-              {snap.artifact && !snap.fidMatched && (
-                <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  <div className="font-semibold">$FID 随固件版本变化，跨版本 / 跨底包刷写请人工核对</div>
-                  <p className="mt-1 text-amber-800">
-                    当前主板 $FID（{probe?.fid ?? '未读到'}）与待刷固件 $FID（{snap.artifact.detectedFid ?? '未检出'}）不同。
-                    不同版本 BIOS 的 $FID 本身可能不同；请务必肉眼核对主板 PCB 丝印型号、芯片组与内存类型（DDR3/DDR4）与目标固件完全一致。
-                  </p>
-                  <label className="mt-2 flex items-center gap-2 font-medium">
-                    <input
-                      type="checkbox"
-                      disabled={!!busy}
-                      checked={snap.fidOverrideAcknowledged}
-                      onChange={(e) => run('更新跨 $FID 确认状态…', () => invokeSetFidOverride(e.target.checked))}
-                    />
-                    我已肉眼核对主板 PCB 丝印与硬件规格一致，确认跨 $FID 版本刷写
-                  </label>
-                </div>
-              )}
-              {gatesOk && !snap.armed && !snap.flash && snap.unlockToken && (
-                <div className="mt-3 space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs">
-                  <div>输入确认码 <span className="font-mono font-semibold">{snap.unlockToken}</span> 解锁：</div>
-                  <input value={typedFid} onChange={(e) => setTypedFid(e.target.value)} placeholder={snap.unlockToken} className="w-60 rounded border border-slate-300 px-2 py-1 font-mono" />
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={powerConfirmed} onChange={(e) => setPowerConfirmed(e.target.checked)} />我已确认供电稳定并退出硬件监控软件</label>
-                  <button type="button" disabled={!!busy || !typedFid || !powerConfirmed}
-                    onClick={() => run('正在解锁刷写…', () => invokeArmFlash(typedFid, powerConfirmed))}
-                    className="rounded-md bg-blue-700 px-3 py-1.5 font-medium text-white disabled:opacity-50"><ShieldCheck className="inline h-3.5 w-3.5" /> 解锁刷写</button>
-                </div>
-              )}
-              {snap.canFlash && (
-                <button type="button" disabled={!!busy}
-                  onClick={() => run('正在写入 SPI Flash — 切勿断电…', invokeExecuteGuardedFlash)}
-                  className="mt-3 w-full rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                  执行安全刷写（{snap.flashMode === 'FULL' ? '整片 16M 模式' : '仅刷 BIOS 区 · 推荐'}）
-                </button>
-              )}
-              {snap.flash && (
-                <div className={'mt-3 rounded-md p-3 text-xs ' + (snap.flash.success && snap.flash.verified ? 'bg-emerald-50 text-emerald-900' : 'bg-red-50 text-red-900')}>
-                  <div className="font-semibold">
-                    {snap.flash.success ? (snap.flash.verified ? '刷写成功 · 回读 SHA-256 一致' : '刷写命令成功但回读校验不一致 —— 不要重启前先查看输出') : '刷写失败'}
-                  </div>
-                  <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px]">{snap.flash.commandLine}{'\n'}{snap.flash.stdout}{'\n'}{snap.flash.stderr}</pre>
-                </div>
-              )}
-            </section>
-
-              </>
-            )}
-
-            {flashStep === 4 && (
-              <>
-            <section className="rounded-lg border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">05 · 刷写结果与操作日志</h2>
-              <ul className="mt-2 space-y-1 text-xs">
-                {snap.events.slice().reverse().map((e, i) => (
-                  <li key={i}><span className="font-mono text-slate-400">{e.time}</span> <span className="font-semibold">{EVENT_LEVEL_LABEL[e.level] ?? e.level}</span> · {e.message}</li>
-                ))}
-              </ul>
-            </section>
-
-              </>
-            )}
-
-            <div className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-sm backdrop-blur">
-              <button
-                type="button"
-                onClick={() => setFlashStep((s) => Math.max(0, s - 1))}
-                disabled={flashStep === 0}
-                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-              >
-                ← 上一步
-              </button>
-              <span className="font-medium text-slate-600">
-                第 {flashStep + 1} / {STEP_NAMES.length} 步 · {STEP_NAMES[flashStep]}
-              </span>
-              <button
-                type="button"
-                onClick={() => setFlashStep((s) => Math.min(STEP_NAMES.length - 1, s + 1))}
-                disabled={flashStep === STEP_NAMES.length - 1}
-                className="rounded-md bg-blue-700 px-2.5 py-1 font-medium text-white hover:bg-blue-800 disabled:opacity-40"
-              >
-                下一步 →
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>
-                {env ? ('FPTW64: ' + (env.fptw64Found ? env.fptw64Path : '未找到') + ' · 数据目录 ' + env.dataDir) : '未读取运行环境'}
-              </span>
-              <button type="button" disabled={!!busy} onClick={() => run('正在重新开始…', invokeResetSession)} className="text-blue-700 underline">重新开始</button>
-            </div>
               </>
             )}
           </>
-        ) : activeTab === 'bios_setup' ? (
+        ) : null}
+
+        <div className={activeTab === 'bios_setup' ? '' : 'hidden'}>
           <BiosInspectorAndPresetsView
             romPath={workbenchRomPath}
             boundArtifactPath={snap?.artifact?.path ?? null}
+            probeDumpPath={probe?.probeDumpPath ?? null}
             onPathChange={setWorkbenchRomPath}
             onBindModifiedRom={handleBindModifiedRom}
+            onContinueToLogo={(modifiedPath) => openWorkbenchTab('logo', modifiedPath)}
           />
-        ) : (
+        </div>
+
+        <div className={activeTab === 'logo' ? '' : 'hidden'}>
           <BiosLogoEditorView
             romPath={workbenchRomPath}
             boundArtifactPath={snap?.artifact?.path ?? null}
+            probeDumpPath={probe?.probeDumpPath ?? null}
             onPathChange={setWorkbenchRomPath}
             onBindModifiedRom={handleBindModifiedRom}
+            onContinueToSetup={(modifiedPath) => openWorkbenchTab('bios_setup', modifiedPath)}
           />
-        )}
+        </div>
       </main>
     </div>
   );

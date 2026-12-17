@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Cpu,
   Download,
   FolderOpen,
   HardDrive,
@@ -10,6 +11,7 @@ import {
   Loader2,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Upload,
 } from 'lucide-react';
 import {
@@ -39,8 +41,10 @@ import { PAGE_HELP } from '../data/pageHelp';
 interface BiosLogoEditorViewProps {
   romPath: string;
   boundArtifactPath: string | null;
+  probeDumpPath?: string | null;
   onPathChange: (path: string) => void;
   onBindModifiedRom: (path: string) => Promise<void>;
+  onContinueToSetup?: (path: string) => void;
 }
 
 type OutputSizeMode = 'original' | '800x600' | '1024x768' | '1200x900' | 'custom';
@@ -72,14 +76,16 @@ function logoModeTone(mode: string): string {
 
 function errorText(err: unknown): string {
   const e = asGateError(err);
-  return `${e.code}: ${e.message}${e.detail ? ' · ' + e.detail : ''}`;
+  return `${e.message}${e.detail ? ' · ' + e.detail : ''}`;
 }
 
 export default function BiosLogoEditorView({
   romPath,
   boundArtifactPath,
+  probeDumpPath,
   onPathChange,
   onBindModifiedRom,
+  onContinueToSetup,
 }: BiosLogoEditorViewProps) {
   const [pathDraft, setPathDraft] = useState(romPath);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -210,8 +216,15 @@ export default function BiosLogoEditorView({
     else onPathChange(boundArtifactPath);
   };
 
+  const handleUseCurrentMachineBios = () => {
+    if (!probeDumpPath) return;
+    setPathDraft(probeDumpPath);
+    if (probeDumpPath === romPath) setReloadNonce((n) => n + 1);
+    else onPathChange(probeDumpPath);
+  };
+
   const handleReload = () => {
-    const next = pathDraft.trim();
+    const next = pathDraft.trim() || romPath.trim();
     if (!next) return;
     if (next !== romPath) onPathChange(next);
     else setReloadNonce((n) => n + 1);
@@ -353,6 +366,15 @@ export default function BiosLogoEditorView({
                 className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" /> 使用已绑定固件
+              </button>
+            )}
+            {probeDumpPath && (
+              <button
+                type="button"
+                onClick={handleUseCurrentMachineBios}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+              >
+                <Cpu className="h-3.5 w-3.5" /> 分析本机当前 BIOS
               </button>
             )}
             <button
@@ -756,10 +778,12 @@ export default function BiosLogoEditorView({
                   <div className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>
-                      <div className="font-semibold">{replaceError.code}</div>
-                      <div className="break-all">
-                        {replaceError.message}
-                        {replaceError.detail ? ' · ' + replaceError.detail : ''}
+                      <div className="font-semibold">{replaceError.message}</div>
+                      {replaceError.detail && (
+                        <div className="mt-0.5 break-all">{replaceError.detail}</div>
+                      )}
+                      <div className="mt-0.5 font-mono text-[10px] text-red-500">
+                        错误码：{replaceError.code}
                       </div>
                     </div>
                   </div>
@@ -771,19 +795,30 @@ export default function BiosLogoEditorView({
                       <div className="flex items-center gap-1.5 font-semibold">
                         <CheckCircle2 className="h-4 w-4 text-emerald-600" /> 新 Logo 已写入并完成固件校验
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleBindResult}
-                        disabled={bindingResult}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        {bindingResult ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <ArrowRight className="h-3.5 w-3.5" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onContinueToSetup && (
+                          <button
+                            type="button"
+                            onClick={() => onContinueToSetup(replaceResult.outputPath)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" /> 基于此版继续修改菜单预设
+                          </button>
                         )}
-                        {bindingResult ? '正在校验并绑定…' : '直接绑定此修改版去刷写'}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={handleBindResult}
+                          disabled={bindingResult}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {bindingResult ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          )}
+                          {bindingResult ? '正在校验并绑定…' : '直接绑定此修改版去刷写'}
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-2 space-y-1 font-mono text-[11px]">
                       <div className="break-all">

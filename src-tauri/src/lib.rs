@@ -9,9 +9,12 @@ mod microcode;
 mod session;
 mod startup;
 mod uefi_fs;
+mod win_dialog;
 
 use session::AppState;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "windows")]
 fn show_fatal_error(message: &str) {
@@ -71,6 +74,9 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             guardrails::refresh_manifest,
             guardrails::download_manifest_variant,
             guardrails::open_download_directory,
+            guardrails::open_backup_directory,
+            guardrails::export_diagnostic_report,
+            guardrails::check_latest_release,
             guardrails::open_external_url,
             github_mirror::get_github_mirrors,
             github_mirror::probe_github_mirrors,
@@ -78,6 +84,8 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
             bios_commands::read_image_data_url,
             bios_commands::pick_save_rom_file,
             bios_commands::pick_save_image_file,
+            bios_commands::pick_and_read_text_file,
+            bios_commands::save_text_file_via_dialog,
             bios_commands::inspect_bios_rom_detail,
             bios_commands::inspect_bios_logo,
             bios_commands::export_bios_logo,
@@ -92,7 +100,22 @@ fn run_once(panic_slot: &Arc<Mutex<String>>) -> Result<(), String> {
     match build_app().build(tauri::generate_context!()) {
         Ok(app) => {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                app.run(|_app_handle, _event| {});
+                app.run(|app_handle, event| {
+                    if let tauri::RunEvent::WindowEvent {
+                        event: tauri::WindowEvent::CloseRequested { api, .. },
+                        ..
+                    } = event
+                    {
+                        let state = app_handle.state::<AppState>();
+                        if state.is_flashing.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = app_handle.emit(
+                                "flash-close-blocked",
+                                "正在写入 SPI Flash，严禁关闭窗口或断电！请等待写入与回读校验完成。",
+                            );
+                        }
+                    }
+                });
             }));
             if result.is_err() {
                 let msg = panic_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();

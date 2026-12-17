@@ -6,15 +6,16 @@ import type {
   BiosSetupInfo,
   FlasherSnapshot,
   GateError,
+  GithubMirrorInfo,
+  LatestReleaseInfo,
   Manifest,
   MicrocodeStatus,
+  MirrorProbeResult,
+  OperationProgress,
   RuntimeEnvStatus,
   SetupEditRequest,
   TurboSampleResult,
   VariantDownloadProgress,
-  OperationProgress,
-  GithubMirrorInfo,
-  MirrorProbeResult,
 } from '../types/session';
 
 interface TauriGlobal {
@@ -121,6 +122,7 @@ export function asGateError(err: unknown): GateError {
   }
   return { code: 'unknown', message: String(err) };
 }
+
 export async function invokeGetManifest(): Promise<Manifest> {
   return requireInvoke()<Manifest>('get_manifest');
 }
@@ -157,6 +159,18 @@ export async function invokeOpenDownloadDirectory(): Promise<string> {
   return requireInvoke()<string>('open_download_directory');
 }
 
+export async function invokeOpenBackupDirectory(): Promise<string> {
+  return requireInvoke()<string>('open_backup_directory');
+}
+
+export async function invokeExportDiagnosticReport(): Promise<string | null> {
+  return requireInvoke()<string | null>('export_diagnostic_report');
+}
+
+export async function invokeCheckLatestRelease(): Promise<LatestReleaseInfo | null> {
+  return requireInvoke()<LatestReleaseInfo | null>('check_latest_release');
+}
+
 export async function listenVariantDownloadProgress(
   handler: (progress: VariantDownloadProgress) => void
 ): Promise<() => void> {
@@ -176,6 +190,15 @@ export async function listenOperationProgress(
   return listen<OperationProgress>('operation-progress', (event) => handler(event.payload));
 }
 
+export async function listenFlashCloseBlocked(
+  handler: (message: string) => void
+): Promise<() => void> {
+  const w = window as unknown as { __TAURI__?: TauriGlobal };
+  const listen = w.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  return listen<string>('flash-close-blocked', (event) => handler(event.payload));
+}
+
 export async function invokePickImageFile(): Promise<string | null> {
   return requireInvoke()<string | null>('pick_image_file');
 }
@@ -190,6 +213,24 @@ export async function invokePickSaveRomFile(defaultName: string): Promise<string
 
 export async function invokePickSaveImageFile(defaultName: string): Promise<string | null> {
   return requireInvoke()<string | null>('pick_save_image_file', { defaultName });
+}
+
+export async function invokePickAndReadTextFile(title: string): Promise<string | null> {
+  return requireInvoke()<string | null>('pick_and_read_text_file', { title });
+}
+
+export async function invokeSaveTextFileViaDialog(
+  defaultName: string,
+  title: string,
+  content: string,
+  avoidPath?: string | null
+): Promise<string | null> {
+  return requireInvoke()<string | null>('save_text_file_via_dialog', {
+    defaultName,
+    title,
+    content,
+    avoidPath: avoidPath ?? null,
+  });
 }
 
 export async function invokeInspectBiosRomDetail(path: string): Promise<BiosRomInfo> {

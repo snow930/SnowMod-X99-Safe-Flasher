@@ -14,12 +14,19 @@ export interface HardwareProbe {
   socketCount: number;
   topology: string;
   memorySummary: string;
+  memoryType: string | null;
   windowsVersion: string;
   spiChip: string;
+  spiSizeBytes: number | null;
+  spiChipDisplay: string | null;
   meVersion: string;
   meStatus: 'UNLOCKED' | 'FD_LOCKED' | 'UNKNOWN' | string;
   fid: string | null;
   fidOffsetHex: string | null;
+  probeDumpPath: string | null;
+  currentBiosHas306f2: boolean | null;
+  currentBiosTurboSummary: string | null;
+  currentBiosRebarMode: string | null;
   mcupdateDllActive: boolean;
   rawFptOutput: string;
   probedAt: string;
@@ -33,6 +40,12 @@ export interface ArtifactView {
   detectedFid: string | null;
   fidOffsetHex: string | null;
   isBlankOrCorrupt: boolean;
+  imageKind: '16MB_FULL' | '8MB_BIOS_ONLY' | 'OTHER' | string;
+  hasIfd: boolean;
+  manifestBoardId: string | null;
+  manifestSockets: number | null;
+  manifestExpectedMemory: string | null;
+  sharedFidSiblings: string[];
 }
 
 export interface BackupProofView {
@@ -41,6 +54,8 @@ export interface BackupProofView {
   sizeBytes: number;
   timestamp: string;
   restoreBatPath: string | null;
+  scope: 'BIOS_ONLY' | 'FULL' | string;
+  reused: boolean;
 }
 
 export interface FlashOutcomeView {
@@ -87,6 +102,7 @@ export interface RuntimeEnvStatus {
   fptw64Found: boolean;
   fptw64Path: string;
   fptw64Sha256: string | null;
+  fptw64Trusted: boolean;
   bakDirExists: boolean;
   dataDir: string;
   downloadDir: string;
@@ -95,6 +111,14 @@ export interface RuntimeEnvStatus {
   isAdmin: boolean;
   appVersion: string;
 }
+
+export interface LatestReleaseInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+}
+
 export interface ManifestVariant {
   name: string;
   role: string;
