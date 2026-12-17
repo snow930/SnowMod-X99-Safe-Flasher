@@ -39,6 +39,7 @@ import type {
   SetupEditRequest,
 } from '../types/session';
 import { formatBytes } from '../utils/cryptoAndBinary';
+import { OperationProgressMeter, useOperationProgress } from './OperationProgress';
 
 interface BiosInspectorAndPresetsViewProps {
   romPath: string;
@@ -827,6 +828,7 @@ export default function BiosInspectorAndPresetsView({
 
   const setupWarnings = [...(romInfo?.warnings ?? []), ...(setupData?.warnings ?? [])];
   const bothLoading = romLoading || setupLoading;
+  const operationProgress = useOperationProgress(bothLoading || saving || bindingResult);
 
   return (
     <div className="space-y-4">
@@ -889,9 +891,15 @@ export default function BiosInspectorAndPresetsView({
           </div>
         )}
         {bothLoading && (
-          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-blue-700">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在解析固件信息与 BIOS 菜单…
+          <div className="mt-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-blue-700">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在解析固件信息与 BIOS 菜单…
+            </div>
+            {operationProgress && <OperationProgressMeter progress={operationProgress} />}
           </div>
+        )}
+        {!bothLoading && (saving || bindingResult) && operationProgress && (
+          <OperationProgressMeter progress={operationProgress} />
         )}
       </section>
 
@@ -950,7 +958,7 @@ export default function BiosInspectorAndPresetsView({
         >
           {infoPage === 'setup' ? '● ' : '○ '}② 各项菜单预设与修改
         </button>
-        <span className="ml-auto text-[11px] text-slate-400">点击页面切换 · 不再一页到底</span>
+        <span className="ml-auto text-[11px] text-slate-400">点击页面切换</span>
       </div>
 
       {infoPage === 'info' && romInfo && (

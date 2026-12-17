@@ -204,8 +204,27 @@ pub fn get_github_mirrors() -> Vec<GithubMirrorInfo> {
 }
 
 #[tauri::command]
-pub async fn probe_github_mirrors(url: String) -> Vec<MirrorProbeResult> {
-    tauri::async_runtime::spawn_blocking(move || probe(&url))
+pub async fn probe_github_mirrors(app: tauri::AppHandle, url: String) -> Vec<MirrorProbeResult> {
+    crate::guardrails::emit_operation_progress(
+        &app,
+        "mirror",
+        "GitHub 线路测速",
+        1,
+        2,
+        None,
+        "1/2 正在并发测速所有 GitHub 下载线路…",
+    );
+    let result = tauri::async_runtime::spawn_blocking(move || probe(&url))
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    crate::guardrails::emit_operation_progress(
+        &app,
+        "mirror",
+        "GitHub 线路测速",
+        2,
+        2,
+        Some(100),
+        "2/2 GitHub 下载线路测速完成",
+    );
+    result
 }

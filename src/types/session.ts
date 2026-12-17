@@ -146,6 +146,16 @@ export interface VariantDownloadProgress {
   message: string;
 }
 
+/** 所有耗时操作共用的实时进度事件（operation-progress）载荷。 */
+export interface OperationProgress {
+  task: string;
+  label: string;
+  step: number;
+  totalSteps: number;
+  percent: number | null;
+  message: string;
+}
+
 export interface MicrocodeStatus {
   cpuIdentifier: string;
   cpuidSignature: string | null;

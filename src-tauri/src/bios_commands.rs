@@ -9,6 +9,7 @@ use crate::bios_logo::{
 use crate::bios_setup::{
     apply_bios_setup_edits_impl, inspect_bios_setup_impl, BiosSetupInfo, SetupEditRequest,
 };
+use crate::guardrails::emit_operation_progress;
 use crate::session::GateError;
 use crate::uefi_fs::BiosModifyResult;
 
@@ -265,43 +266,163 @@ pub async fn pick_save_image_file(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn inspect_bios_rom_detail(path: String) -> Result<BiosRomInfo, GateError> {
-    inspect_rom_detail_impl(&path)
+pub fn inspect_bios_rom_detail(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<BiosRomInfo, GateError> {
+    emit_operation_progress(
+        &app,
+        "bios-rom",
+        "BIOS 固件信息解析",
+        1,
+        2,
+        None,
+        "1/2 正在解析 BIOS 固件结构…",
+    );
+    let result = inspect_rom_detail_impl(&path);
+    emit_operation_progress(
+        &app,
+        "bios-rom",
+        "BIOS 固件信息解析",
+        2,
+        2,
+        Some(100),
+        "2/2 BIOS 固件信息解析完成",
+    );
+    result
 }
 
 #[tauri::command]
-pub fn inspect_bios_logo(path: String) -> Result<BiosLogoInfo, GateError> {
-    inspect_bios_logo_impl(&path)
+pub fn inspect_bios_logo(app: tauri::AppHandle, path: String) -> Result<BiosLogoInfo, GateError> {
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "开机 Logo 读取",
+        1,
+        2,
+        None,
+        "1/2 正在读取固件内开机 Logo 信息…",
+    );
+    let result = inspect_bios_logo_impl(&path);
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "开机 Logo 读取",
+        2,
+        2,
+        Some(100),
+        "2/2 开机 Logo 信息读取完成",
+    );
+    result
 }
 
 #[tauri::command]
 pub fn export_bios_logo(
+    app: tauri::AppHandle,
     rom_path: String,
     output_path: String,
 ) -> Result<BiosModifyResult, GateError> {
-    export_bios_logo_impl(&rom_path, &output_path)
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "导出开机 Logo",
+        1,
+        2,
+        None,
+        "1/2 正在导出并校验开机 Logo 图片…",
+    );
+    let result = export_bios_logo_impl(&rom_path, &output_path);
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "导出开机 Logo",
+        2,
+        2,
+        Some(100),
+        "2/2 开机 Logo 图片导出完成",
+    );
+    result
 }
 
 #[tauri::command]
 pub fn replace_bios_logo(
+    app: tauri::AppHandle,
     rom_path: String,
     output_path: String,
     payload_kind: String,
     payload_base64: String,
 ) -> Result<BiosModifyResult, GateError> {
-    replace_bios_logo_impl(&rom_path, &output_path, &payload_kind, &payload_base64)
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "写入开机 Logo",
+        1,
+        2,
+        None,
+        "1/2 正在写入新 Logo 并另存 BIOS…",
+    );
+    let result = replace_bios_logo_impl(&rom_path, &output_path, &payload_kind, &payload_base64);
+    emit_operation_progress(
+        &app,
+        "bios-logo",
+        "写入开机 Logo",
+        2,
+        2,
+        Some(100),
+        "2/2 新 Logo 已写入并校验完成",
+    );
+    result
 }
 
 #[tauri::command]
-pub fn inspect_bios_setup(path: String) -> Result<BiosSetupInfo, GateError> {
-    inspect_bios_setup_impl(&path)
+pub fn inspect_bios_setup(app: tauri::AppHandle, path: String) -> Result<BiosSetupInfo, GateError> {
+    emit_operation_progress(
+        &app,
+        "bios-setup",
+        "BIOS 菜单解析",
+        1,
+        2,
+        None,
+        "1/2 正在解析 BIOS 菜单与 IFR 表单…",
+    );
+    let result = inspect_bios_setup_impl(&path);
+    emit_operation_progress(
+        &app,
+        "bios-setup",
+        "BIOS 菜单解析",
+        2,
+        2,
+        Some(100),
+        "2/2 BIOS 菜单解析完成",
+    );
+    result
 }
 
 #[tauri::command]
 pub fn apply_bios_setup_edits(
+    app: tauri::AppHandle,
     rom_path: String,
     output_path: String,
     edits: Vec<SetupEditRequest>,
 ) -> Result<BiosModifyResult, GateError> {
-    apply_bios_setup_edits_impl(&rom_path, &output_path, edits)
+    emit_operation_progress(
+        &app,
+        "bios-setup",
+        "写入 BIOS 菜单预设",
+        1,
+        2,
+        None,
+        "1/2 正在写入 BIOS 菜单预设并另存…",
+    );
+    let result = apply_bios_setup_edits_impl(&rom_path, &output_path, edits);
+    emit_operation_progress(
+        &app,
+        "bios-setup",
+        "写入 BIOS 菜单预设",
+        2,
+        2,
+        Some(100),
+        "2/2 BIOS 菜单预设已写入并校验完成",
+    );
+    result
 }

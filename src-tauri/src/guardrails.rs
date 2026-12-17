@@ -143,6 +143,62 @@ pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Ou
     })
 }
 
+/// Same as `run_with_timeout`, but calls `on_tick` about every 250ms while the child runs.
+fn run_with_timeout_observing(
+    mut cmd: Command,
+    timeout: Duration,
+    mut on_tick: impl FnMut(Duration),
+) -> Result<Output, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("启动子进程失败: {}", e))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let mut last_tick = Duration::ZERO;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("子进程执行超时，已强制终止".to_string());
+                }
+                let elapsed = start.elapsed();
+                if elapsed.saturating_sub(last_tick) >= Duration::from_millis(250) {
+                    last_tick = elapsed;
+                    on_tick(elapsed);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("等待子进程失败: {}", e)),
+        }
+    };
+
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn run_with_timeout_progress(
     mut cmd: Command,
     timeout: Duration,
@@ -387,7 +443,19 @@ pub fn reset_session(state: State<'_, AppState>) -> Snapshot {
 }
 
 #[tauri::command]
-pub async fn probe_hardware(state: State<'_, AppState>) -> Result<Snapshot, GateError> {
+pub async fn probe_hardware(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Snapshot, GateError> {
+    emit_operation_progress(
+        &app,
+        "probe",
+        "只读硬件检测",
+        1,
+        4,
+        None,
+        "1/4 读取主板、CPU 与内存信息…",
+    );
     let ps_script = r#"
 $board = Get-CimInstance Win32_BaseBoard | Select-Object -First 1 Manufacturer, Product
 $bios  = Get-CimInstance Win32_BIOS | Select-Object -First 1 SMBIOSBIOSVersion, ReleaseDate
@@ -450,6 +518,15 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
         .unwrap_or("Windows")
         .to_string();
 
+    emit_operation_progress(
+        &app,
+        "probe",
+        "只读硬件检测",
+        2,
+        4,
+        None,
+        "2/4 FPTW64 -I 读取 SPI 芯片信息…",
+    );
     let fpt_path = resolve_fptw64_path();
     let mut raw_fpt_output = String::new();
     let mut spi_chip = "待放置 bin/FPTW64.exe 后只读检测".to_string();
@@ -541,7 +618,29 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
         let _ = fs::remove_file(&dump);
         let mut c2 = new_fpt_command(&fpt_path);
         c2.arg("-D").arg(&dump).arg("-BIOS");
-        match run_with_timeout(c2, FPT_TIMEOUT) {
+        emit_operation_progress(
+            &app,
+            "probe",
+            "只读硬件检测",
+            3,
+            4,
+            None,
+            "3/4 FPTW64 -D 只读探测 $FID…",
+        );
+        match run_with_timeout_progress(c2, FPT_TIMEOUT, &dump, |bytes| {
+            emit_operation_progress(
+                &app,
+                "probe",
+                "只读硬件检测",
+                3,
+                4,
+                None,
+                format!(
+                    "3/4 FPTW64 -D 只读探测 $FID… 已读取 {:.1} MB",
+                    bytes as f64 / 1_048_576.0
+                ),
+            );
+        }) {
             Ok(out) => {
                 if out.status.success() && dump.exists() {
                     if let Ok(bytes) = fs::read(&dump) {
@@ -569,6 +668,15 @@ $os    = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption,
         let _ = fs::remove_file(&dump);
     }
 
+    emit_operation_progress(
+        &app,
+        "probe",
+        "只读硬件检测",
+        4,
+        4,
+        Some(100),
+        "4/4 汇总硬件与微码检测结果…",
+    );
     let mcupdate_dll_active = Path::new(r"C:\Windows\System32\mcupdate_GenuineIntel.dll").exists();
     let probe = HardwareProbeResult {
         vendor,
@@ -610,8 +718,30 @@ pub fn inspect_rom_file(path: String) -> Result<ArtifactView, GateError> {
 }
 
 #[tauri::command]
-pub fn bind_artifact(state: State<'_, AppState>, path: String) -> Result<Snapshot, GateError> {
+pub fn bind_artifact(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Snapshot, GateError> {
+    emit_operation_progress(
+        &app,
+        "bind",
+        "固件校验",
+        1,
+        2,
+        None,
+        "1/2 读取固件并计算 SHA-256…",
+    );
     let view = inspect_artifact(&path)?;
+    emit_operation_progress(
+        &app,
+        "bind",
+        "固件校验",
+        2,
+        2,
+        Some(100),
+        "2/2 固件校验完成，已绑定",
+    );
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.artifact = Some(view.clone());
     s.backup = None;
@@ -646,6 +776,7 @@ pub fn set_flash_mode(state: State<'_, AppState>, mode: String) -> Result<Snapsh
 
 #[tauri::command]
 pub async fn backup_original_bios(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     generate_restore_bat: bool,
 ) -> Result<Snapshot, GateError> {
@@ -696,8 +827,30 @@ pub async fn backup_original_bios(
 
     let mut ca = new_fpt_command(&fpt_path);
     ca.arg("-D").arg(&dump_a).arg("-BIOS");
-    let out_a = run_with_timeout(ca, FPT_TIMEOUT)
-        .map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
+    emit_operation_progress(
+        &app,
+        "backup",
+        "原厂备份",
+        1,
+        4,
+        None,
+        "1/4 第 1 次 FPTW64 只读原厂备份…",
+    );
+    let out_a = run_with_timeout_progress(ca, FPT_TIMEOUT, &dump_a, |bytes| {
+        emit_operation_progress(
+            &app,
+            "backup",
+            "原厂备份",
+            1,
+            4,
+            None,
+            format!(
+                "1/4 第 1 次只读原厂备份… 已读取 {:.1} MB",
+                bytes as f64 / 1_048_576.0
+            ),
+        );
+    })
+    .map_err(|e| GateError::with_detail("backup_failed", "第 1 次读取原厂备份失败", e))?;
     if !out_a.status.success() || !dump_a.exists() {
         let detail = format!(
             "{}\n{}",
@@ -714,8 +867,36 @@ pub async fn backup_original_bios(
     }
     let mut cb = new_fpt_command(&fpt_path);
     cb.arg("-D").arg(&dump_b).arg("-BIOS");
-    let out_b = run_with_timeout(cb, FPT_TIMEOUT)
-        .map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
+    let first_dump_bytes = fs::metadata(&dump_a).map(|m| m.len()).unwrap_or(0);
+    emit_operation_progress(
+        &app,
+        "backup",
+        "原厂备份",
+        2,
+        4,
+        Some(0),
+        "2/4 第 2 次 FPTW64 回读校验…",
+    );
+    let out_b = run_with_timeout_progress(cb, FPT_TIMEOUT, &dump_b, |bytes| {
+        let pct = bytes
+            .min(first_dump_bytes)
+            .checked_mul(100)
+            .and_then(|v| v.checked_div(first_dump_bytes))
+            .map(|v| v as u32);
+        emit_operation_progress(
+            &app,
+            "backup",
+            "原厂备份",
+            2,
+            4,
+            pct,
+            format!(
+                "2/4 第 2 次回读校验… 已读取 {:.1} MB",
+                bytes as f64 / 1_048_576.0
+            ),
+        );
+    })
+    .map_err(|e| GateError::with_detail("backup_failed", "第 2 次回读校验失败", e))?;
     if !out_b.status.success() || !dump_b.exists() {
         let detail = format!(
             "{}\n{}",
@@ -735,6 +916,15 @@ pub async fn backup_original_bios(
         .map_err(|e| GateError::with_detail("backup_io", "读取 Dump A 失败", e.to_string()))?;
     let bytes_b = fs::read(&dump_b)
         .map_err(|e| GateError::with_detail("backup_io", "读取 Dump B 失败", e.to_string()))?;
+    emit_operation_progress(
+        &app,
+        "backup",
+        "原厂备份",
+        3,
+        4,
+        None,
+        "3/4 双向校验：比对两次回读 SHA-256…",
+    );
     let hash_a = compute_bytes_sha256(&bytes_a);
     let hash_b = compute_bytes_sha256(&bytes_b);
     let hashes_match = hash_a == hash_b;
@@ -747,6 +937,15 @@ pub async fn backup_original_bios(
         ));
     }
 
+    emit_operation_progress(
+        &app,
+        "backup",
+        "原厂备份",
+        4,
+        4,
+        None,
+        "4/4 生成回滚脚本与备份凭证…",
+    );
     let mut restore_bat_path: Option<String> = None;
     if generate_restore_bat {
         let fpt_dir_str = fpt_path
@@ -780,6 +979,15 @@ pub async fn backup_original_bios(
     s.armed = false;
     s.flash = None;
     s.push_event("SUCCESS", "原厂备份双向校验通过，已写入备份凭证 proof.json");
+    emit_operation_progress(
+        &app,
+        "backup",
+        "原厂备份",
+        4,
+        4,
+        Some(100),
+        "原厂备份与双向校验完成",
+    );
     Ok(s.snapshot())
 }
 
@@ -841,7 +1049,10 @@ pub fn arm_flash(
 }
 
 #[tauri::command]
-pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapshot, GateError> {
+pub async fn execute_guarded_flash(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Snapshot, GateError> {
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     if !s.armed {
         return Err(GateError::new(
@@ -876,6 +1087,15 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
     }
 
     // Re-hash immediately before execution: detects TOCTOU / file changed after binding.
+    emit_operation_progress(
+        &app,
+        "flash",
+        "安全刷写",
+        1,
+        5,
+        None,
+        "1/5 写入前复验固件与备份 SHA-256…",
+    );
     let fw_bytes = fs::read(&artifact.path).map_err(|e| {
         GateError::with_detail("artifact_unreadable", "无法读取待刷固件", e.to_string())
     })?;
@@ -904,7 +1124,31 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
         cmd.arg("-BIOS");
         command_line.push_str(" -BIOS");
     }
-    let out = match run_with_timeout(cmd, FPT_TIMEOUT) {
+    emit_operation_progress(
+        &app,
+        "flash",
+        "安全刷写",
+        2,
+        5,
+        None,
+        "2/5 FPTW64 正在写入 SPI Flash（切勿断电）…",
+    );
+    let mut last_sec = u64::MAX;
+    let out = match run_with_timeout_observing(cmd, FPT_TIMEOUT, |elapsed| {
+        let sec = elapsed.as_secs();
+        if sec != last_sec {
+            last_sec = sec;
+            emit_operation_progress(
+                &app,
+                "flash",
+                "安全刷写",
+                2,
+                5,
+                None,
+                format!("2/5 FPTW64 正在写入 SPI Flash… 已用时 {} 秒", sec),
+            );
+        }
+    }) {
         Ok(o) => o,
         Err(e) => {
             return Err(GateError::with_detail(
@@ -919,6 +1163,17 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
     let success = out.status.success();
     let mut verified = false;
     if success {
+        emit_operation_progress(
+            &app,
+            "flash",
+            "安全刷写",
+            3,
+            5,
+            None,
+            "3/5 写入结束，FPTW64 回读校验…",
+        );
+    }
+    if success {
         let verify_dir = data_root().join("verify");
         let _ = fs::create_dir_all(&verify_dir);
         let vpath = verify_dir.join(format!(
@@ -930,7 +1185,19 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
         if s.flash_mode != "FULL" {
             vc.arg("-BIOS");
         }
-        if let Ok(vout) = run_with_timeout(vc, FPT_TIMEOUT) {
+        let total = artifact.size_bytes.max(1);
+        if let Ok(vout) = run_with_timeout_progress(vc, FPT_TIMEOUT, &vpath, |bytes| {
+            let pct = ((bytes.min(total) * 100) / total) as u32;
+            emit_operation_progress(
+                &app,
+                "flash",
+                "安全刷写",
+                3,
+                5,
+                Some(pct),
+                format!("3/5 回读校验… 已读取 {:.1} MB", bytes as f64 / 1_048_576.0),
+            );
+        }) {
             if vout.status.success() {
                 if let Ok(vbytes) = fs::read(&vpath) {
                     verified = compute_bytes_sha256(&vbytes) == artifact.sha256;
@@ -938,6 +1205,15 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
             }
         }
         let _ = fs::remove_file(&vpath);
+        emit_operation_progress(
+            &app,
+            "flash",
+            "安全刷写",
+            4,
+            5,
+            None,
+            "4/5 比对回读 SHA-256…",
+        );
     }
     s.flash = Some(FlashOutcomeView {
         success,
@@ -956,6 +1232,15 @@ pub async fn execute_guarded_flash(state: State<'_, AppState>) -> Result<Snapsho
         },
         "刷写流程结束：检查回读校验结果",
     );
+    emit_operation_progress(
+        &app,
+        "flash",
+        "安全刷写",
+        5,
+        5,
+        Some(100),
+        "5/5 刷写流程结束，结果已记录",
+    );
     Ok(s.snapshot())
 }
 
@@ -966,10 +1251,20 @@ pub fn get_microcode_status() -> MicrocodeStatus {
 
 #[tauri::command]
 pub async fn set_microcode_bypass(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     action: String,
 ) -> Result<MicrocodeStatus, GateError> {
     let act = action.trim().to_ascii_lowercase();
+    emit_operation_progress(
+        &app,
+        "microcode",
+        "微码旁路",
+        1,
+        2,
+        None,
+        "1/2 正在执行微码旁路操作…",
+    );
     let status =
         tauri::async_runtime::spawn_blocking(move || microcode::apply_microcode_action(&act))
             .await
@@ -977,6 +1272,15 @@ pub async fn set_microcode_bypass(
                 GateError::with_detail("mcupdate_failed", "执行微码旁路操作失败", e.to_string())
             })?
             .map_err(|e| GateError::new("mcupdate_failed", e))?;
+    emit_operation_progress(
+        &app,
+        "microcode",
+        "微码旁路",
+        2,
+        2,
+        Some(100),
+        "2/2 微码旁路操作完成",
+    );
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.push_event(
         if status.verdict_level == "error" {
@@ -991,14 +1295,33 @@ pub async fn set_microcode_bypass(
 
 #[tauri::command]
 pub async fn sample_all_core_turbo(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TurboSampleResult, GateError> {
+    emit_operation_progress(
+        &app,
+        "turbo",
+        "全核睿频实测",
+        1,
+        2,
+        None,
+        "1/2 正在执行 2 秒全核满载测频…",
+    );
     let res = tauri::async_runtime::spawn_blocking(microcode::sample_all_core_turbo)
         .await
         .map_err(|e| {
             GateError::with_detail("turbo_sample_failed", "全核睿频实测失败", e.to_string())
         })?
         .map_err(|e| GateError::new("turbo_sample_failed", e))?;
+    emit_operation_progress(
+        &app,
+        "turbo",
+        "全核睿频实测",
+        2,
+        2,
+        Some(100),
+        "2/2 全核睿频实测完成",
+    );
     let mut s = state.session.lock().unwrap_or_else(|e| e.into_inner());
     s.push_event("INFO", format!("全核睿频实测：{}", res.summary));
     Ok(res)
@@ -1022,6 +1345,7 @@ pub fn get_manifest() -> Manifest {
 /// Fetch and validate a manifest from an allow-listed github.com URL, then atomically replace the cache.
 #[tauri::command]
 pub async fn refresh_manifest(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     url: String,
     mirror_id: Option<String>,
@@ -1036,6 +1360,15 @@ pub async fn refresh_manifest(
     }
     let mirror = crate::github_mirror::resolve(mirror_id.as_deref(), &url)?;
     let target_url = crate::github_mirror::build_url(mirror, &url);
+    emit_operation_progress(
+        &app,
+        "manifest",
+        "刷新在线清单",
+        1,
+        3,
+        None,
+        format!("1/3 正在通过 {} 下载在线清单…", mirror.name),
+    );
     let tmp = data_root().join("manifest.download.json");
     if let Some(p) = tmp.parent() {
         fs::create_dir_all(p).map_err(|e| {
@@ -1057,6 +1390,15 @@ pub async fn refresh_manifest(
     }
     let text = fs::read_to_string(&tmp)
         .map_err(|e| GateError::with_detail("manifest_io", "读取 manifest 失败", e.to_string()))?;
+    emit_operation_progress(
+        &app,
+        "manifest",
+        "刷新在线清单",
+        2,
+        3,
+        None,
+        "2/3 正在校验在线清单…",
+    );
     let m = manifest::save(&text)
         .map_err(|e| GateError::with_detail("manifest_invalid", "manifest 校验失败", e))?;
     let _ = fs::remove_file(&tmp);
@@ -1067,6 +1409,15 @@ pub async fn refresh_manifest(
             "在线清单已刷新：{} 个板型（线路：{}）",
             m.board_count, mirror.name
         ),
+    );
+    emit_operation_progress(
+        &app,
+        "manifest",
+        "刷新在线清单",
+        3,
+        3,
+        Some(100),
+        format!("3/3 在线清单已刷新：{} 个板型", m.board_count),
     );
     Ok(m)
 }
@@ -1080,6 +1431,40 @@ pub struct VariantDownloadProgress {
     pub total_bytes: u64,
     pub phase: String,
     pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationProgress {
+    pub task: String,
+    pub label: String,
+    pub step: u32,
+    pub total_steps: u32,
+    pub percent: Option<u32>,
+    pub message: String,
+}
+
+/// 所有耗时操作共用的实时进度事件：前端统一渲染成「阶段 + 文案 + 可选百分比」进度条。
+pub(crate) fn emit_operation_progress(
+    app: &tauri::AppHandle,
+    task: &str,
+    label: &str,
+    step: u32,
+    total_steps: u32,
+    percent: Option<u32>,
+    message: impl Into<String>,
+) {
+    let _ = app.emit(
+        "operation-progress",
+        OperationProgress {
+            task: task.to_string(),
+            label: label.to_string(),
+            step,
+            total_steps,
+            percent,
+            message: message.into(),
+        },
+    );
 }
 
 fn emit_variant_progress(

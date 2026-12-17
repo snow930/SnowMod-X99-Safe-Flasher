@@ -12,6 +12,7 @@ import type {
   SetupEditRequest,
   TurboSampleResult,
   VariantDownloadProgress,
+  OperationProgress,
   GithubMirrorInfo,
   MirrorProbeResult,
 } from '../types/session';
@@ -163,6 +164,16 @@ export async function listenVariantDownloadProgress(
   const listen = w.__TAURI__?.event?.listen;
   if (!listen) return () => {};
   return listen<VariantDownloadProgress>('variant-download-progress', (event) => handler(event.payload));
+}
+
+/** 订阅后端所有耗时操作的实时进度（operation-progress 事件，约 100ms 一次）。 */
+export async function listenOperationProgress(
+  handler: (progress: OperationProgress) => void
+): Promise<() => void> {
+  const w = window as unknown as { __TAURI__?: TauriGlobal };
+  const listen = w.__TAURI__?.event?.listen;
+  if (!listen) return () => {};
+  return listen<OperationProgress>('operation-progress', (event) => handler(event.payload));
 }
 
 export async function invokePickImageFile(): Promise<string | null> {

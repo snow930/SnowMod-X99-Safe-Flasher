@@ -43,6 +43,7 @@ import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 import BiosInspectorAndPresetsView from './components/BiosInspectorAndPresetsView';
 import BiosLogoEditorView from './components/BiosLogoEditorView';
+import { OperationProgressMeter, useOperationProgress } from './components/OperationProgress';
 
 const STAGE_LABEL: Record<string, string> = {
   new: '未开始 · 先做只读硬件检测',
@@ -161,6 +162,7 @@ export default function App() {
   const [isProbing, setIsProbing] = useState(false);
   const didAutoProbeRef = useRef(false);
   const [flashStep, setFlashStep] = useState(0);
+  const operationProgress = useOperationProgress(Boolean(busy) || isProbing || mirrorProbing);
 
   const run = useCallback(async (label: string, action: () => Promise<FlasherSnapshot>) => {
     setBusy(label);
@@ -514,6 +516,7 @@ export default function App() {
             <div className="mt-1.5 text-xs text-blue-800">
               正在安全读取主板 SMBIOS、SPI 闪存芯片、$FID 指纹与处理器微码状态（纯只读，不会写入任何数据）
             </div>
+            {operationProgress && <OperationProgressMeter progress={operationProgress} />}
           </div>
         )}
         {env && !env.isAdmin && (
@@ -565,12 +568,13 @@ export default function App() {
                     {flashStep === i ? '● ' : stepReached(snap, i) ? '✓ ' : '○ '}{name}
                   </button>
                 ))}
-                <span className="ml-auto text-[11px] text-slate-400">点击步骤可切换页面</span>
+                <span className="ml-auto text-[11px] text-slate-400">点击页面切换</span>
               </div>
               {busy && !isProbing ? (
                 <div className="mt-3 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-center">
                   <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
                   <span className="mt-1.5 text-sm font-semibold text-blue-900">{busy}</span>
+                  {operationProgress && <OperationProgressMeter progress={operationProgress} />}
                 </div>
               ) : (
                 <p className="mt-3 text-sm font-semibold text-blue-800">
@@ -799,6 +803,7 @@ export default function App() {
                   <button type="button" onClick={handleProbeGithubMirrors} disabled={mirrorProbing} className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50">
                     {mirrorProbing ? '测速中…' : '测速并选最优'}
                   </button>
+                  {mirrorProbing && operationProgress && <OperationProgressMeter progress={operationProgress} />}
                   {bestMirror && <span className="text-[11px] text-emerald-700">最优：{bestMirror.name} · {bestMirror.latencyMs} ms</span>}
                   {mirrorProbes.length > 0 && (
                     <span className="flex flex-wrap gap-1 text-[11px]">

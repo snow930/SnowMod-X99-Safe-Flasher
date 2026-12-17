@@ -31,6 +31,7 @@ import {
 } from '../utils/bmpEncoder';
 import type { LogoColorMode, LogoFitMode } from '../utils/bmpEncoder';
 import { formatBytes } from '../utils/cryptoAndBinary';
+import { OperationProgressMeter, useOperationProgress } from './OperationProgress';
 
 interface BiosLogoEditorViewProps {
   romPath: string;
@@ -107,6 +108,7 @@ export default function BiosLogoEditorView({
   const [replaceResult, setReplaceResult] = useState<BiosModifyResult | null>(null);
   const [updatedLogo, setUpdatedLogo] = useState<BiosLogoInfo | null>(null);
   const [bindingResult, setBindingResult] = useState(false);
+  const operationProgress = useOperationProgress(loading || exporting || replacing || bindingResult);
 
   const imageInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -385,9 +387,15 @@ export default function BiosLogoEditorView({
           </div>
         )}
         {loading && (
-          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-blue-700">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在读取固件内开机 Logo 信息…
+          <div className="mt-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-blue-700">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在读取固件内开机 Logo 信息…
+            </div>
+            {operationProgress && <OperationProgressMeter progress={operationProgress} />}
           </div>
+        )}
+        {!loading && (exporting || replacing || bindingResult) && operationProgress && (
+          <OperationProgressMeter progress={operationProgress} />
         )}
       </section>
 
