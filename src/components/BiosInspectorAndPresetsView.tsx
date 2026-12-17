@@ -172,9 +172,16 @@ function imageKindLabel(kind: string): string {
 }
 
 function unlockedMenuBadge(status: string): string {
-  if (status === 'UNLOCKED') return 'border-emerald-300 bg-emerald-50 text-emerald-800';
+  if (status === 'UNLOCKED' || status === 'OPEN') return 'border-emerald-300 bg-emerald-50 text-emerald-800';
   if (status === 'LOCKED') return 'border-amber-300 bg-amber-50 text-amber-800';
   return 'border-slate-300 bg-slate-50 text-slate-600';
+}
+
+function unlockedMenuLabel(status: string): string {
+  if (status === 'OPEN') return '原本开放';
+  if (status === 'UNLOCKED') return '已解锁';
+  if (status === 'LOCKED') return '被锁定';
+  return status;
 }
 
 interface TurboStatusSummary {
@@ -1173,7 +1180,10 @@ export default function BiosInspectorAndPresetsView({
 
           <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
             <div className="rounded-md border border-slate-200 p-3">
-              <div className="text-xs font-semibold text-slate-800">隐藏菜单解锁状态</div>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <div className="text-xs font-semibold text-slate-800">隐藏菜单解锁状态</div>
+                <span className="text-[10px] text-slate-400">OPEN=原本开放 · UNLOCKED=已解锁 · LOCKED=被锁定</span>
+              </div>
               {romInfo.unlockedMenus.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {romInfo.unlockedMenus.map((menu, idx) => (
@@ -1186,7 +1196,7 @@ export default function BiosInspectorAndPresetsView({
                     >
                       <span className="font-mono">{menu.formIdHex}</span>
                       <span>{menu.title || '(无标题)'}</span>
-                      <span className="font-semibold">{menu.status}</span>
+                      <span className="font-semibold" title={'原始状态码: ' + menu.status}>{unlockedMenuLabel(menu.status)}</span>
                     </span>
                   ))}
                 </div>
