@@ -1,7 +1,18 @@
 # SnowMod 助手 — X99 BIOS 检测、定制与安全刷写工具
 
+> 当前版本：**v0.5.0-beta（测试版）**
+
 面向 **Intel X99（LGA2011-3）** 主板玩家的轻量级 Windows 桌面工具。  
 它把专业刷机流程做成了**不可绕过的安全流水线**——先只读体检，再匹配并校验固件，强制做好当前 BIOS 备份，全部核对通过后才放行写入，并在写完后自动回读校验，最大限度避免错刷、漏备、误关窗口导致的黑屏变砖风险。
+
+---
+
+## 0.5.0-beta 更新内容
+
+- 修复 03 当前 BIOS 备份的 FPTW64 Error 200（FPTW64 文件参数超过 128 字符导致）
+- 核心快捷预设新增 SVID 支持、长期功耗时间窗口
+- 右上角新增「检测更新」按钮，版本号带 GitHub 图标
+- 微码读数说明统一为「以全核睿频 (2s) 实测为准」
 
 ---
 
@@ -49,7 +60,7 @@
 
 - **`SnowMod-X99-Helper-v*-win64.zip`**（推荐，解压即用）
   ```text
-  SnowMod-X99-Helper-v0.3.0-win64/
+  SnowMod-X99-Helper-v0.5.0-beta-win64/
   ├── snowmod-x99-helper-portable.exe   # 主程序（建议右键以管理员身份运行）
   ├── bin/                              # 已内置 FPTW64.exe、fparts.txt 及配套驱动 DLL
   └── README-使用说明.txt
@@ -61,7 +72,7 @@
 下载后建议在 PowerShell 中核对压缩包或主程序的 SHA-256，确认与 Release 页面附带的 `SHA256SUMS.txt` 完全一致：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\SnowMod-X99-Helper-v0.3.0-win64.zip
+Get-FileHash -Algorithm SHA256 .\SnowMod-X99-Helper-v0.5.0-beta-win64.zip
 ```
 
 ### 第二步：怎么选固件变体？
