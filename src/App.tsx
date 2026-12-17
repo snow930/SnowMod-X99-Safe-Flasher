@@ -44,7 +44,7 @@ import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 import BiosInspectorAndPresetsView from './components/BiosInspectorAndPresetsView';
 import BiosLogoEditorView from './components/BiosLogoEditorView';
 import { OperationProgressMeter, useOperationProgress } from './components/OperationProgress';
-import PageHelp from './components/PageHelp';
+import PageHelp, { PageHelpToggle } from './components/PageHelp';
 import { PAGE_HELP } from './data/pageHelp';
 
 const STAGE_LABEL: Record<string, string> = {
@@ -470,6 +470,7 @@ export default function App() {
               <h1 className="text-lg font-bold">SnowMod 助手</h1>
             </div>
             <div className="flex items-center gap-2 text-xs">
+              <PageHelpToggle />
               <button
                 type="button"
                 onClick={() => {
