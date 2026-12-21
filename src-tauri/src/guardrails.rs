@@ -11,6 +11,7 @@ use crate::session::{
     build_gates, AppState, ArtifactView, BackupProofView, FlashOutcomeView, GateError,
     HardwareProbeResult, Session, Snapshot,
 };
+use crate::system_guard::{self, GuardActionResult, SystemGuardStatus};
 use crate::win_dialog::{hwnd_of_window, pick_file_dialog};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -810,6 +811,90 @@ pub fn relaunch_as_admin(
     Ok(())
 }
 
+/// Classifies common FPTW64 failure signatures into a stable code and plain-language diagnosis.
+pub(crate) fn classify_fpt_error(raw: &str, exit_ok: bool) -> Option<(&'static str, String)> {
+    let lower = raw.to_lowercase();
+    if lower.contains("error 103") || lower.contains("no supported spi flash devices") {
+        return Some((
+            "ERROR_103",
+            "当前主板 SPI 闪存芯片型号尚未收录到 bin/fparts.txt，请点击下方「一键复制 Error 103 反馈模板」提交给作者补库（可先用 AFUWINGUI 或编程器只读查看芯片型号），切勿随意猜测参数手改 fparts.txt。".to_string(),
+        ));
+    }
+    if lower.contains("error 284") {
+        return Some((
+            "ERROR_284",
+            "需要以管理员身份运行 SnowMod 助手。".to_string(),
+        ));
+    }
+    if lower.contains("error 280")
+        || lower.contains("protected range")
+        || lower.contains("error 26")
+    {
+        return Some((
+            "ERROR_280_LOCKED",
+            "SPI Flash 或 ME 区域被主板锁保护，Windows 下无法写入。".to_string(),
+        ));
+    }
+    if !exit_ok
+        && (lower.contains("error 201")
+            || lower.contains("error 20")
+            || lower.contains("pmxdrv")
+            || lower.contains("unable to load")
+            || lower.contains("driver"))
+    {
+        return Some((
+            "DRIVER_BLOCKED",
+            "FPTW64 驱动（pmxdrv.sys）被 Windows 内核隔离或驱动阻止列表拦截，请查看上方「内核隔离前置体检」面板处理，或改用 FreeDOS U 盘刷写。".to_string(),
+        ));
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn get_system_guard_status() -> Result<SystemGuardStatus, GateError> {
+    tauri::async_runtime::spawn_blocking(system_guard::inspect_system_guard)
+        .await
+        .map_err(|e| GateError::with_detail("guard_probe_failed", "内核隔离体检任务异常", e.to_string()))
+}
+
+#[tauri::command]
+pub async fn disable_vbs_temporarily(
+    state: State<'_, AppState>,
+) -> Result<GuardActionResult, GateError> {
+    ensure_not_flashing(&state)?;
+    tauri::async_runtime::spawn_blocking(system_guard::disable_vbs_temporarily_impl)
+        .await
+        .map_err(|e| GateError::with_detail("vbs_disable_failed", "临时关闭内核隔离异常", e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn restore_vbs_from_snapshot(
+    state: State<'_, AppState>,
+) -> Result<GuardActionResult, GateError> {
+    ensure_not_flashing(&state)?;
+    tauri::async_runtime::spawn_blocking(system_guard::restore_vbs_from_snapshot_impl)
+        .await
+        .map_err(|e| GateError::with_detail("vbs_restore_failed", "恢复内核隔离异常", e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn cleanup_pmxdrv_service(
+    state: State<'_, AppState>,
+) -> Result<GuardActionResult, GateError> {
+    ensure_not_flashing(&state)?;
+    tauri::async_runtime::spawn_blocking(system_guard::cleanup_pmxdrv_service_impl)
+        .await
+        .map_err(|e| GateError::with_detail("pmxdrv_cleanup_failed", "清理 pmxdrv 服务异常", e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn reboot_windows_now(state: State<'_, AppState>) -> Result<(), GateError> {
+    ensure_not_flashing(&state)?;
+    tauri::async_runtime::spawn_blocking(system_guard::reboot_windows_now_impl)
+        .await
+        .map_err(|e| GateError::with_detail("reboot_failed", "触发系统重启异常", e.to_string()))?
+}
+
 #[tauri::command]
 pub fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
     let s = state.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -952,6 +1037,8 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
         );
         let fpt_path = resolve_fptw64_path();
         let mut raw_fpt_output = String::new();
+        let mut fpt_error_code: Option<String> = None;
+        let mut fpt_diagnosis: Option<String> = None;
         let mut spi_chip = "待放置 bin/FPTW64.exe 后只读检测".to_string();
         let mut spi_size_bytes: Option<u64> = None;
         let mut spi_chip_display: Option<String> = None;
@@ -988,14 +1075,21 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
                         me_version = m;
                     }
 
+                    if let Some((code, diag)) =
+                        classify_fpt_error(&raw_fpt_output, out.status.success())
+                    {
+                        fpt_error_code = Some(code.to_string());
+                        fpt_diagnosis = Some(diag);
+                    }
+
                     let lower_all = raw_fpt_output.to_lowercase();
-                    if lower_all.contains("error 284") {
+                    if fpt_error_code.as_deref() == Some("ERROR_103") {
+                        me_status = "UNKNOWN".to_string();
+                        spi_chip = "未识别的 SPI 芯片（Error 103，fparts.txt 未收录）".to_string();
+                    } else if fpt_error_code.as_deref() == Some("ERROR_284") {
                         me_status = "UNKNOWN".to_string();
                         spi_chip = "需要以管理员身份运行（Error 284）".to_string();
-                    } else if lower_all.contains("error 280")
-                        || lower_all.contains("protected range")
-                        || lower_all.contains("error 26")
-                    {
+                    } else if fpt_error_code.as_deref() == Some("ERROR_280_LOCKED") {
                         me_status = "FD_LOCKED".to_string();
                     } else if out.status.success()
                         && (lower_all.contains("fpt operation passed")
@@ -1006,7 +1100,12 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
                         me_status = "UNLOCKED".to_string();
                     }
 
-                    if !out.status.success() && !lower_all.contains("error 284") {
+                    if !out.status.success()
+                        && !matches!(
+                            fpt_error_code.as_deref(),
+                            Some("ERROR_103") | Some("ERROR_284")
+                        )
+                    {
                         let err_line = raw_fpt_output
                             .lines()
                             .map(str::trim)
@@ -1023,6 +1122,11 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
                 }
             }
 
+            if fpt_error_code.as_deref() == Some("ERROR_103") {
+                raw_fpt_output.push_str(
+                    "\n[跳过 -D] 因 Error 103（SPI 芯片未收录到 fparts.txt），已跳过必然失败的 -D 读取。",
+                );
+            } else {
             let probe_dir = data_root().join("probe");
             let _ = fs::create_dir_all(&probe_dir);
             let dump = probe_dir.join("current_bios.bin");
@@ -1090,6 +1194,7 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
                     raw_fpt_output.push_str(&format!("\n[FID 探测 -D -BIOS 执行异常] {}", e));
                 }
             }
+            }
         }
 
         emit_operation_progress(
@@ -1127,6 +1232,8 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
             current_bios_rebar_mode,
             mcupdate_dll_active,
             raw_fpt_output,
+            fpt_error_code,
+            fpt_diagnosis,
             probed_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         }
     })
@@ -1805,6 +1912,15 @@ pub async fn execute_guarded_flash(
                 );
             }
 
+            let (fpt_error_code, fpt_diagnosis) = if !success {
+                match classify_fpt_error(&format!("{}\n{}", stdout, stderr), out.status.success()) {
+                    Some((code, diag)) => (Some(code.to_string()), Some(diag)),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+
             Ok((
                 FlashOutcomeView {
                     success,
@@ -1812,6 +1928,8 @@ pub async fn execute_guarded_flash(
                     command_line,
                     stdout,
                     stderr,
+                    fpt_error_code,
+                    fpt_diagnosis,
                     timestamp: Local::now().format("%H:%M:%S").to_string(),
                 },
                 fpt_warn,
@@ -2505,6 +2623,32 @@ pub async fn export_diagnostic_report(
         mc.verdict_title
     ));
 
+    let guard = system_guard::inspect_system_guard();
+    report.push_str("\r\n--- 内核隔离 / 启动环境体检 ---\r\n");
+    report.push_str(&format!(
+        "HVCI 运行态: {} | HVCI 注册表: {:?} | Locked: {} | 驱动阻止列表: {:?} | Secure Boot: {:?}\r\n",
+        guard.hvci_running,
+        guard.hvci_reg_enabled,
+        guard.hvci_locked,
+        guard.driver_blocklist_enabled,
+        guard.secure_boot_enabled
+    ));
+    report.push_str(&format!(
+        "BitLocker: {} ({}) | pmxdrv 服务: {} ({}) | 临时关闭快照: {}\r\n",
+        guard.bitlocker_active,
+        if guard.bitlocker_volumes.is_empty() {
+            "-".to_string()
+        } else {
+            guard.bitlocker_volumes.join(", ")
+        },
+        guard.pmxdrv_service_present,
+        guard.pmxdrv_service_state.as_deref().unwrap_or("-"),
+        guard.snapshot_active
+    ));
+    for b in &guard.blockers {
+        report.push_str(&format!("  [{}] {}: {}\r\n", b.level, b.title, b.detail));
+    }
+
     report.push_str("\r\n--- 目标固件与备份 ---\r\n");
     if let Some(a) = &snap.artifact {
         report.push_str(&format!(
@@ -2645,11 +2789,12 @@ fn open_url_native(_url: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), GateError> {
     let allowed = url == "https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/latest"
-        || url.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/");
+        || url.starts_with("https://github.com/snow930/SnowMod-X99-Safe-Flasher/releases/")
+        || url == "https://github.com/snow930/SnowMod-X99BIOS/issues/new";
     if !allowed {
         return Err(GateError::new(
             "url_rejected",
-            "仅允许打开本项目的 GitHub Release 页面",
+            "仅允许打开本项目的 GitHub Release 或 Issue 反馈页面",
         ));
     }
     open_url_native(&url)
@@ -2713,5 +2858,28 @@ FPT Operation Passed
             "..\\bak\\G3X99916_orig_20261217_165007.bin"
         );
         assert!(fpt_short_arg_path(fpt, dump).len() < 128);
+    }
+
+    #[test]
+    fn classify_fpt_error_detects_known_signatures() {
+        let (code, diag) =
+            classify_fpt_error("Error 103: There are no supported SPI flash devices installed.", false)
+                .expect("should match error 103");
+        assert_eq!(code, "ERROR_103");
+        assert!(diag.contains("fparts.txt"));
+
+        assert_eq!(
+            classify_fpt_error("Error 284: Administrator privileges required", false).map(|x| x.0),
+            Some("ERROR_284")
+        );
+        assert_eq!(
+            classify_fpt_error("Error 280: Failed to disable write protection", false).map(|x| x.0),
+            Some("ERROR_280_LOCKED")
+        );
+        assert_eq!(
+            classify_fpt_error("Error 201: Unable to load driver pmxdrv.sys", false).map(|x| x.0),
+            Some("DRIVER_BLOCKED")
+        );
+        assert!(classify_fpt_error("FPT Operation Passed", true).is_none());
     }
 }

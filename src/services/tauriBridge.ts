@@ -7,6 +7,7 @@ import type {
   FlasherSnapshot,
   GateError,
   GithubMirrorInfo,
+  GuardActionResult,
   LatestReleaseInfo,
   Manifest,
   MicrocodeStatus,
@@ -14,6 +15,7 @@ import type {
   OperationProgress,
   RuntimeEnvStatus,
   SetupEditRequest,
+  SystemGuardStatus,
   TurboSampleResult,
   VariantDownloadProgress,
 } from '../types/session';
@@ -95,6 +97,26 @@ export async function invokeCheckRuntimeEnv(): Promise<RuntimeEnvStatus> {
 
 export async function invokeRelaunchAsAdmin(): Promise<void> {
   return requireInvoke()<void>('relaunch_as_admin');
+}
+
+export async function invokeGetSystemGuardStatus(): Promise<SystemGuardStatus> {
+  return requireInvoke()<SystemGuardStatus>('get_system_guard_status');
+}
+
+export async function invokeDisableVbsTemporarily(): Promise<GuardActionResult> {
+  return requireInvoke()<GuardActionResult>('disable_vbs_temporarily');
+}
+
+export async function invokeRestoreVbsFromSnapshot(): Promise<GuardActionResult> {
+  return requireInvoke()<GuardActionResult>('restore_vbs_from_snapshot');
+}
+
+export async function invokeCleanupPmxdrvService(): Promise<GuardActionResult> {
+  return requireInvoke()<GuardActionResult>('cleanup_pmxdrv_service');
+}
+
+export async function invokeRebootWindowsNow(): Promise<void> {
+  return requireInvoke()<void>('reboot_windows_now');
 }
 
 export async function invokeToggleWin11Mcupdate(disable: boolean): Promise<string> {

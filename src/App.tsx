@@ -25,6 +25,8 @@ import {
   invokeBindArtifact,
   invokeCheckLatestRelease,
   invokeCheckRuntimeEnv,
+  invokeCleanupPmxdrvService,
+  invokeDisableVbsTemporarily,
   invokeDownloadVariant,
   invokeExecuteGuardedFlash,
   invokeExportDiagnosticReport,
@@ -32,15 +34,18 @@ import {
   invokeGetManifest,
   invokeGetMicrocodeStatus,
   invokeGetSnapshot,
+  invokeGetSystemGuardStatus,
   invokeOpenBackupDirectory,
   invokeOpenDownloadDirectory,
   invokeOpenExternalUrl,
   invokePickFirmwareFile,
   invokeProbeGithubMirrors,
   invokeProbeHardware,
+  invokeRebootWindowsNow,
   invokeRefreshManifest,
   invokeRelaunchAsAdmin,
   invokeResetSession,
+  invokeRestoreVbsFromSnapshot,
   invokeSampleAllCoreTurbo,
   invokeSetFidOverride,
   invokeSetFlashMode,
@@ -59,9 +64,11 @@ import type {
   MicrocodeStatus,
   MirrorProbeResult,
   RuntimeEnvStatus,
+  SystemGuardStatus,
   TurboSampleResult,
   VariantDownloadProgress,
 } from './types/session';
+import { SystemGuardCard, VbsRecoveryBanner } from './components/SystemGuardPanel';
 import { formatBytes, shortHash } from './utils/cryptoAndBinary';
 import { groupBoardVariants, type VariantBadge } from './utils/variantLabels';
 import BiosInspectorAndPresetsView from './components/BiosInspectorAndPresetsView';
@@ -242,6 +249,10 @@ export default function App() {
   );
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [systemGuard, setSystemGuard] = useState<SystemGuardStatus | null>(null);
+  const [guardNotice, setGuardNotice] = useState<string | null>(null);
+  const [guardNeedsReboot, setGuardNeedsReboot] = useState(false);
+  const [copiedErr103, setCopiedErr103] = useState(false);
   const didAutoProbeRef = useRef(false);
   const lastBoundPathRef = useRef<string | null>(null);
   const [flashStep, setFlashStep] = useState(0);
@@ -260,6 +271,110 @@ export default function App() {
     }
   }, []);
 
+  const refreshSystemGuard = useCallback(async () => {
+    try {
+      const next = await invokeGetSystemGuardStatus();
+      setSystemGuard(next);
+      if (next.needsReboot) setGuardNeedsReboot(true);
+    } catch {
+      // ignore secondary guard probe error
+    }
+  }, []);
+
+  const handleDisableVbs = useCallback(async () => {
+    const ok = window.confirm(
+      '即将把当前的「内存完整性(HVCI)」与「易受攻击驱动程序阻止列表」原始值保存为快照，然后临时关闭它们。\n\n' +
+        '注意事项：\n' +
+        '1. 变更需要重启 Windows 后生效；\n' +
+        '2. 若已开启 BitLocker，请在重启前先暂停保护或备好 48 位恢复密钥；\n' +
+        '3. 刷写完成后请回到本工具点击「恢复原设置」并重启（部分反作弊游戏如 Vanguard 要求开启）。\n\n是否继续？'
+    );
+    if (!ok) return;
+    setBusy('正在保存快照并临时关闭内核隔离…');
+    setError(null);
+    setGuardNotice(null);
+    try {
+      const res = await invokeDisableVbsTemporarily();
+      setSystemGuard(res.status);
+      setGuardNotice(res.message);
+      setGuardNeedsReboot(res.needsReboot);
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const handleRestoreVbs = useCallback(async () => {
+    setBusy('正在按快照恢复内核隔离设置…');
+    setError(null);
+    setGuardNotice(null);
+    try {
+      const res = await invokeRestoreVbsFromSnapshot();
+      setSystemGuard(res.status);
+      setGuardNotice(res.message);
+      setGuardNeedsReboot(res.needsReboot);
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const handleCleanupPmxdrv = useCallback(async () => {
+    setBusy('正在清理残留 pmxdrv 服务…');
+    setError(null);
+    setGuardNotice(null);
+    try {
+      const res = await invokeCleanupPmxdrvService();
+      setSystemGuard(res.status);
+      setGuardNotice(res.message);
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const handleRebootNow = useCallback(async () => {
+    if (!window.confirm('确认现在立即重启 Windows（3 秒后开始重启）？请确保已保存所有未保存的工作。')) {
+      return;
+    }
+    setBusy('正在触发 Windows 重启…');
+    setError(null);
+    try {
+      await invokeRebootWindowsNow();
+    } catch (e) {
+      setError(asGateError(e));
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const handleCopyError103Report = useCallback(async (rawOutput: string) => {
+    const p = snap?.probe;
+    const text = [
+      '### FPTW64 Error 103 闪存芯片未收录反馈',
+      `- SnowMod 助手版本: ${env?.appVersion ?? '未知'}`,
+      `- 主板: ${p ? `${p.vendor} ${p.boardModel}` : '未知'}`,
+      `- BIOS 版本: ${p?.biosVersion ?? '未知'} (${p?.biosDate ?? '-'})`,
+      `- CPU: ${p?.cpuModel ?? '未知'}`,
+      `- 系统: ${p?.windowsVersion ?? '未知'}`,
+      '- 芯片型号（若已用 AFUWINGUI / 编程器只读查到请填写）: ',
+      '',
+      '```text',
+      rawOutput.trim() || '(无原始输出)',
+      '```',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedErr103(true);
+      window.setTimeout(() => setCopiedErr103(false), 2500);
+    } catch {
+      setDiagNotice('无法写入剪贴板，请手动展开原始输出复制。');
+    }
+  }, [env?.appVersion, snap?.probe]);
+
   const handleProbeHardware = useCallback(async () => {
     setIsProbing(true);
     setBusy('正在只读硬件检测…');
@@ -276,13 +391,14 @@ export default function App() {
       } catch {
         // ignore secondary probe error
       }
+      await refreshSystemGuard();
     } catch (e) {
       setError(asGateError(e));
     } finally {
       setIsProbing(false);
       setBusy(null);
     }
-  }, []);
+  }, [refreshSystemGuard]);
 
   useEffect(() => {
     if (!isNativeTauriRuntime()) {
@@ -304,6 +420,12 @@ export default function App() {
         const loadedMicrocode = await invokeGetMicrocodeStatus();
         if (cancelled) return;
         setMicrocode(loadedMicrocode);
+        try {
+          const loadedGuard = await invokeGetSystemGuardStatus();
+          if (!cancelled) setSystemGuard(loadedGuard);
+        } catch {
+          // ignore secondary guard probe error
+        }
         if (!didAutoProbeRef.current && !initialSnap.probe) {
           didAutoProbeRef.current = true;
           await handleProbeHardware();
@@ -807,6 +929,13 @@ export default function App() {
             </button>
           </div>
         )}
+        <VbsRecoveryBanner
+          status={systemGuard}
+          busy={Boolean(busy)}
+          needsReboot={guardNeedsReboot}
+          onRestore={handleRestoreVbs}
+          onReboot={handleRebootNow}
+        />
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-900">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
@@ -1098,6 +1227,54 @@ export default function App() {
                         )}
                       </div>
                     )}
+                    {probe?.fptErrorCode === 'ERROR_103' && (
+                      <div className="mt-3 rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-950">
+                        <div className="flex items-center gap-2 font-semibold text-red-900">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                          检测到 Error 103：当前主板 SPI 闪存芯片尚未收录到 bin/fparts.txt
+                        </div>
+                        <p className="mt-1.5 leading-relaxed text-red-900">
+                          {probe.fptDiagnosis ??
+                            '当前主板 SPI 闪存芯片型号尚未收录到 fparts.txt，已自动跳过 -D 读取。'}
+                        </p>
+                        <p className="mt-1 leading-relaxed text-red-800">
+                          提示：可先用 <strong>AFUWINGUI</strong> 或编程器<strong>只读</strong>查看芯片型号，再将下方模板提交给作者补库；<strong>切勿自行猜测参数手改 fparts.txt</strong>（擦除指令写错可能导致刷写阶段变砖）。
+                        </p>
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyError103Report(probe.rawFptOutput)}
+                            className="inline-flex items-center gap-1 rounded-md bg-red-700 px-3 py-1.5 font-medium text-white hover:bg-red-800"
+                          >
+                            {copiedErr103 ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copiedErr103 ? '已复制反馈模板' : '一键复制 Error 103 反馈模板'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              invokeOpenExternalUrl('https://github.com/snow930/SnowMod-X99BIOS/issues/new').catch((e) =>
+                                setError(asGateError(e))
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-3 py-1.5 font-medium text-red-900 hover:bg-red-100"
+                          >
+                            <Github className="h-3.5 w-3.5" /> 前往 GitHub 提交反馈
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <SystemGuardCard
+                      status={systemGuard}
+                      busy={Boolean(busy)}
+                      isAdmin={Boolean(env?.isAdmin)}
+                      needsReboot={guardNeedsReboot}
+                      notice={guardNotice}
+                      onRefresh={refreshSystemGuard}
+                      onDisableTemp={handleDisableVbs}
+                      onRestore={handleRestoreVbs}
+                      onCleanupPmxdrv={handleCleanupPmxdrv}
+                      onReboot={handleRebootNow}
+                    />
                     {probe?.rawFptOutput && (
                       <details className="mt-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
                         <summary className="cursor-pointer font-medium text-slate-700">
@@ -1715,6 +1892,14 @@ export default function App() {
                               <code className="font-mono font-semibold">restore_*.bat</code>{' '}
                               把之前的备份写回主板；若已不小心重启且无法亮屏，请使用 CH341A 等编程器写回完整 16 MB 镜像。
                             </p>
+                            {snap.flash.fptDiagnosis && (
+                              <p className="mt-2 rounded border border-red-200 bg-white/80 px-2.5 py-1.5 leading-relaxed text-red-900">
+                                <span className="font-semibold">
+                                  自动诊断（{snap.flash.fptErrorCode ?? 'FPT_ERROR'}）：
+                                </span>
+                                {snap.flash.fptDiagnosis}
+                              </p>
+                            )}
                             <div className="mt-2 flex flex-wrap gap-2">
                               <button
                                 type="button"
@@ -1723,6 +1908,37 @@ export default function App() {
                               >
                                 <FolderOpen className="h-3.5 w-3.5" /> 打开备份目录回滚
                               </button>
+                              {snap.flash.fptErrorCode === 'ERROR_103' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCopyError103Report(
+                                        `${snap.flash?.stdout ?? ''}\n${snap.flash?.stderr ?? ''}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-3 py-1.5 font-medium text-red-900 hover:bg-red-100"
+                                  >
+                                    {copiedErr103 ? (
+                                      <Check className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    {copiedErr103 ? '已复制反馈模板' : '一键复制 Error 103 反馈模板'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      invokeOpenExternalUrl(
+                                        'https://github.com/snow930/SnowMod-X99BIOS/issues/new'
+                                      ).catch((e) => setError(asGateError(e)))
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-3 py-1.5 font-medium text-red-900 hover:bg-red-100"
+                                  >
+                                    <Github className="h-3.5 w-3.5" /> 前往 GitHub 提交反馈
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </>
                         )}

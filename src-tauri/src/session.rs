@@ -34,6 +34,8 @@ pub struct HardwareProbeResult {
     pub current_bios_rebar_mode: Option<String>,
     pub mcupdate_dll_active: bool,
     pub raw_fpt_output: String,
+    pub fpt_error_code: Option<String>,
+    pub fpt_diagnosis: Option<String>,
     pub probed_at: String,
 }
 
@@ -75,6 +77,8 @@ pub struct FlashOutcomeView {
     pub command_line: String,
     pub stdout: String,
     pub stderr: String,
+    pub fpt_error_code: Option<String>,
+    pub fpt_diagnosis: Option<String>,
     pub timestamp: String,
 }
 

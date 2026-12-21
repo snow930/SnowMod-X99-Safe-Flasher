@@ -8,6 +8,7 @@ mod manifest;
 mod microcode;
 mod session;
 mod startup;
+mod system_guard;
 mod uefi_fs;
 mod win_dialog;
 
@@ -55,6 +56,11 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         .invoke_handler(tauri::generate_handler![
             guardrails::check_runtime_env,
             guardrails::relaunch_as_admin,
+            guardrails::get_system_guard_status,
+            guardrails::disable_vbs_temporarily,
+            guardrails::restore_vbs_from_snapshot,
+            guardrails::cleanup_pmxdrv_service,
+            guardrails::reboot_windows_now,
             guardrails::get_snapshot,
             guardrails::reset_session,
             guardrails::probe_hardware,

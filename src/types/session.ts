@@ -29,6 +29,8 @@ export interface HardwareProbe {
   currentBiosRebarMode: string | null;
   mcupdateDllActive: boolean;
   rawFptOutput: string;
+  fptErrorCode?: string | null;
+  fptDiagnosis?: string | null;
   probedAt: string;
 }
 
@@ -64,6 +66,8 @@ export interface FlashOutcomeView {
   commandLine: string;
   stdout: string;
   stderr: string;
+  fptErrorCode?: string | null;
+  fptDiagnosis?: string | null;
   timestamp: string;
 }
 
@@ -357,4 +361,37 @@ export interface BiosModifyResult {
   appliedEdits: number;
   layers: string[];
   warnings: string[];
+}
+
+export interface GuardBlockerItem {
+  id: string;
+  level: 'error' | 'warn' | 'info' | string;
+  title: string;
+  detail: string;
+  autoFixable: boolean;
+}
+
+export interface SystemGuardStatus {
+  hvciRunning: boolean;
+  hvciRegEnabled: boolean | null;
+  hvciLocked: boolean;
+  driverBlocklistEnabled: boolean | null;
+  secureBootEnabled: boolean | null;
+  bitlockerActive: boolean;
+  bitlockerVolumes: string[];
+  pmxdrvServicePresent: boolean;
+  pmxdrvServiceState: string | null;
+  snapshotActive: boolean;
+  snapshotSavedAt: string | null;
+  canAutoToggle: boolean;
+  hasBlockers: boolean;
+  blockers: GuardBlockerItem[];
+  needsReboot: boolean;
+  checkedAt: string;
+}
+
+export interface GuardActionResult {
+  status: SystemGuardStatus;
+  message: string;
+  needsReboot: boolean;
 }
