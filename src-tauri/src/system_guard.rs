@@ -21,7 +21,8 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 const PS_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(target_os = "windows")]
-const REG_HVCI_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
+const REG_HVCI_KEY: &str =
+    r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
 #[cfg(target_os = "windows")]
 const REG_BLOCKLIST_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\CI\Config";
 #[cfg(target_os = "windows")]
@@ -118,8 +119,13 @@ fn write_snapshot_file(snap: &VbsBackupSnapshot) -> Result<(), GateError> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let json = serde_json::to_string_pretty(snap)
-        .map_err(|e| GateError::with_detail("vbs_snapshot_failed", "序列化内核隔离快照失败", e.to_string()))?;
+    let json = serde_json::to_string_pretty(snap).map_err(|e| {
+        GateError::with_detail(
+            "vbs_snapshot_failed",
+            "序列化内核隔离快照失败",
+            e.to_string(),
+        )
+    })?;
     fs::write(&path, json).map_err(|e| {
         GateError::with_detail(
             "vbs_snapshot_failed",
@@ -338,6 +344,23 @@ fn query_raw_guard_windows() -> RawGuardProbe {
 #[cfg(not(target_os = "windows"))]
 fn query_pmxdrv_service_windows() -> (bool, Option<String>) {
     (false, None)
+}
+
+/// Returns a plain-Chinese reason if Windows kernel isolation (HVCI) or the
+/// Vulnerable Driver Blocklist is actively enabled and guaranteed to block `pmxdrv.sys`.
+pub fn fpt_driver_block_reason(status: &SystemGuardStatus) -> Option<String> {
+    let mut reasons = Vec::new();
+    if status.hvci_running {
+        reasons.push("内存完整性（HVCI）正在运行");
+    }
+    if status.driver_blocklist_enabled == Some(true) {
+        reasons.push("Microsoft 易受攻击驱动程序阻止列表已开启");
+    }
+    if reasons.is_empty() {
+        None
+    } else {
+        Some(reasons.join("、"))
+    }
 }
 
 pub fn inspect_system_guard() -> SystemGuardStatus {
@@ -585,7 +608,8 @@ pub fn cleanup_pmxdrv_service_impl() -> Result<GuardActionResult, GateError> {
     let status = inspect_system_guard();
     Ok(GuardActionResult {
         status,
-        message: "已完成残留 pmxdrv 服务清理。若服务仍显示存在，请重启 Windows 后再试。".to_string(),
+        message: "已完成残留 pmxdrv 服务清理。若服务仍显示存在，请重启 Windows 后再试。"
+            .to_string(),
         needs_reboot: false,
     })
 }
@@ -674,8 +698,7 @@ mod tests {
             secure_boot_value: Some(1),
             bitlocker_volumes: vec!["C:".to_string()],
         };
-        let (blockers, has_blockers, can_auto_toggle) =
-            build_blockers(&raw, true, Some("RUNNING"));
+        let (blockers, has_blockers, can_auto_toggle) = build_blockers(&raw, true, Some("RUNNING"));
         assert!(has_blockers);
         assert!(!can_auto_toggle);
         assert_eq!(blockers.len(), 5);
@@ -720,5 +743,30 @@ mod tests {
         let json = serde_json::to_string(&snap).expect("serialize");
         let back: VbsBackupSnapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(snap, back);
+    }
+
+    #[test]
+    fn fpt_driver_block_reason_detects_hvci_and_blocklist() {
+        let mut status = SystemGuardStatus {
+            secure_boot_enabled: Some(true),
+            bitlocker_active: true,
+            ..Default::default()
+        };
+        assert!(fpt_driver_block_reason(&status).is_none());
+
+        status.hvci_running = true;
+        let r1 = fpt_driver_block_reason(&status).expect("hvci should block");
+        assert!(r1.contains("HVCI"));
+        assert!(!r1.contains("阻止列表"));
+
+        status.hvci_running = false;
+        status.driver_blocklist_enabled = Some(true);
+        let r2 = fpt_driver_block_reason(&status).expect("blocklist should block");
+        assert!(!r2.contains("HVCI"));
+        assert!(r2.contains("阻止列表"));
+
+        status.hvci_running = true;
+        let r3 = fpt_driver_block_reason(&status).expect("both should block");
+        assert!(r3.contains("HVCI") && r3.contains("阻止列表"));
     }
 }

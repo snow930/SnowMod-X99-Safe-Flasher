@@ -153,17 +153,15 @@ pub fn classify_gpu(name: &str, pnp_device_id: &str, driver_version: Option<Stri
             ],
         ) {
             tier = "MODERN_GOP".to_string();
-        } else if contains_any(
-            &lower,
-            &["gtx 7", "gt 7", "quadro k", "gtx titan"],
-        ) {
+        } else if contains_any(&lower, &["gtx 7", "gt 7", "quadro k", "gtx titan"]) {
             tier = "GRAY_ZONE".to_string();
-            note = Some("NVIDIA 700 / Kepler 系列不同厂商 VBIOS 对 UEFI GOP 支持不一。".to_string());
+            note =
+                Some("NVIDIA 700 / Kepler 系列不同厂商 VBIOS 对 UEFI GOP 支持不一。".to_string());
         } else if contains_any(
             &lower,
             &[
-                "gtx 6", "gtx 5", "gtx 4", "gtx 2", "gt 6", "gt 5", "gt 4", "gt 2", "gt 1",
-                "gts ", "nvs ", "8400", "8500", "8600", "8800", "9400", "9500", "9600", "9800",
+                "gtx 6", "gtx 5", "gtx 4", "gtx 2", "gt 6", "gt 5", "gt 4", "gt 2", "gt 1", "gts ",
+                "nvs ", "8400", "8500", "8600", "8800", "9400", "9500", "9600", "9800",
             ],
         ) {
             tier = "LEGACY_NO_GOP".to_string();
@@ -262,7 +260,8 @@ pub fn recommend_preset(
         } else {
             reasons.push("当前系统盘为 MBR 分区格式，不支持纯 UEFI 启动。".to_string());
         }
-        reasons.push("甜点版默认关闭 CSM，刷入后会导致找不到启动盘、无法进入 Windows。".to_string());
+        reasons
+            .push("甜点版默认关闭 CSM，刷入后会导致找不到启动盘、无法进入 Windows。".to_string());
         return PresetRecommendation {
             recommended_preset: "DEF".to_string(),
             confidence: "HIGH".to_string(),
@@ -405,8 +404,14 @@ mod tests {
 
     #[test]
     fn filters_virtual_but_keeps_basic_display_adapter() {
-        assert!(is_virtual_display("Parsec Virtual Display Adapter", r"ROOT\DISPLAY\0001"));
-        assert!(is_virtual_display("ToDesk Virtual Display", r"PCI\VEN_10DE&DEV_2504"));
+        assert!(is_virtual_display(
+            "Parsec Virtual Display Adapter",
+            r"ROOT\DISPLAY\0001"
+        ));
+        assert!(is_virtual_display(
+            "ToDesk Virtual Display",
+            r"PCI\VEN_10DE&DEV_2504"
+        ));
         assert!(!is_virtual_display(
             "Microsoft Basic Display Adapter",
             r"PCI\VEN_10DE&DEV_2504&SUBSYS_00000000"
@@ -416,7 +421,7 @@ mod tests {
     #[test]
     fn rule1_legacy_or_mbr_forces_def_even_with_modern_gpu() {
         let gpu = classify_gpu("NVIDIA GeForce RTX 4090", r"PCI\VEN_10DE&DEV_2684", None);
-        let rec = recommend_preset(&[gpu.clone()], "LEGACY", "MBR");
+        let rec = recommend_preset(std::slice::from_ref(&gpu), "LEGACY", "MBR");
         assert_eq!(rec.recommended_preset, "DEF");
         assert_eq!(rec.confidence, "HIGH");
 
@@ -446,7 +451,11 @@ mod tests {
         assert_eq!(rec_gray.recommended_preset, "DEF");
         assert_eq!(rec_gray.confidence, "MEDIUM");
 
-        let basic = classify_gpu("Microsoft Basic Display Adapter", r"PCI\VEN_10DE&DEV_2504", None);
+        let basic = classify_gpu(
+            "Microsoft Basic Display Adapter",
+            r"PCI\VEN_10DE&DEV_2504",
+            None,
+        );
         assert!(!basic.is_virtual);
         assert_eq!(basic.tier, "UNKNOWN");
         let rec_basic = recommend_preset(&[basic], "UEFI", "GPT");
@@ -463,7 +472,11 @@ mod tests {
         assert_eq!(rec_rx.confidence, "HIGH");
         assert!(rec_rx.warnings.iter().any(|w| w.contains("Polaris")));
 
-        let arc = classify_gpu("Intel(R) Arc(TM) A770 Graphics", r"PCI\VEN_8086&DEV_56A0", None);
+        let arc = classify_gpu(
+            "Intel(R) Arc(TM) A770 Graphics",
+            r"PCI\VEN_8086&DEV_56A0",
+            None,
+        );
         let rec_arc = recommend_preset(&[arc], "UEFI", "GPT");
         assert_eq!(rec_arc.recommended_preset, "SWEET");
         assert_eq!(rec_arc.confidence, "HIGH");

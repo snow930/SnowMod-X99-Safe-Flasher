@@ -1248,6 +1248,21 @@ export default function App() {
                         )}
                       </div>
                     )}
+                    {probe?.fptErrorCode === 'DRIVER_BLOCKED' && (
+                      <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                        <div className="flex items-center gap-2 font-semibold text-amber-900">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                          已拦截 / 跳过 FPTW64 驱动调用（pmxdrv.sys 被系统安全策略阻止）
+                        </div>
+                        <p className="mt-1.5 leading-relaxed text-amber-900">
+                          {probe.fptDiagnosis ??
+                            'Windows 内核隔离或易受攻击驱动程序阻止列表已拦截 pmxdrv.sys，已跳过重复调用以避免连弹系统窗口。'}
+                        </p>
+                        <p className="mt-1 leading-relaxed text-amber-800">
+                          请直接查看下方<strong>「内核隔离前置体检」</strong>面板，点击<strong>「临时关闭内核隔离」</strong>并重启电脑后再检测/刷写（刷完后可一键还原）；若不想改动系统设置，请改用 FreeDOS U 盘刷写。
+                        </p>
+                      </div>
+                    )}
                     {probe?.fptErrorCode === 'ERROR_103' && (
                       <div className="mt-3 rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-950">
                         <div className="flex items-center gap-2 font-semibold text-red-900">

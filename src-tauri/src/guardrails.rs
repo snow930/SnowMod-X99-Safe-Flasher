@@ -841,6 +841,9 @@ pub(crate) fn classify_fpt_error(raw: &str, exit_ok: bool) -> Option<(&'static s
             || lower.contains("error 20")
             || lower.contains("pmxdrv")
             || lower.contains("unable to load")
+            || lower.contains("failed to load")
+            || lower.contains("driver was blocked")
+            || lower.contains("1275")
             || lower.contains("driver"))
     {
         return Some((
@@ -855,7 +858,9 @@ pub(crate) fn classify_fpt_error(raw: &str, exit_ok: bool) -> Option<(&'static s
 pub async fn get_system_guard_status() -> Result<SystemGuardStatus, GateError> {
     tauri::async_runtime::spawn_blocking(system_guard::inspect_system_guard)
         .await
-        .map_err(|e| GateError::with_detail("guard_probe_failed", "内核隔离体检任务异常", e.to_string()))
+        .map_err(|e| {
+            GateError::with_detail("guard_probe_failed", "内核隔离体检任务异常", e.to_string())
+        })
 }
 
 #[tauri::command]
@@ -865,7 +870,9 @@ pub async fn disable_vbs_temporarily(
     ensure_not_flashing(&state)?;
     tauri::async_runtime::spawn_blocking(system_guard::disable_vbs_temporarily_impl)
         .await
-        .map_err(|e| GateError::with_detail("vbs_disable_failed", "临时关闭内核隔离异常", e.to_string()))?
+        .map_err(|e| {
+            GateError::with_detail("vbs_disable_failed", "临时关闭内核隔离异常", e.to_string())
+        })?
 }
 
 #[tauri::command]
@@ -875,7 +882,9 @@ pub async fn restore_vbs_from_snapshot(
     ensure_not_flashing(&state)?;
     tauri::async_runtime::spawn_blocking(system_guard::restore_vbs_from_snapshot_impl)
         .await
-        .map_err(|e| GateError::with_detail("vbs_restore_failed", "恢复内核隔离异常", e.to_string()))?
+        .map_err(|e| {
+            GateError::with_detail("vbs_restore_failed", "恢复内核隔离异常", e.to_string())
+        })?
 }
 
 #[tauri::command]
@@ -885,7 +894,13 @@ pub async fn cleanup_pmxdrv_service(
     ensure_not_flashing(&state)?;
     tauri::async_runtime::spawn_blocking(system_guard::cleanup_pmxdrv_service_impl)
         .await
-        .map_err(|e| GateError::with_detail("pmxdrv_cleanup_failed", "清理 pmxdrv 服务异常", e.to_string()))?
+        .map_err(|e| {
+            GateError::with_detail(
+                "pmxdrv_cleanup_failed",
+                "清理 pmxdrv 服务异常",
+                e.to_string(),
+            )
+        })?
 }
 
 #[tauri::command]
@@ -1116,148 +1131,174 @@ try {
         let mut current_bios_rebar_mode: Option<String> = None;
 
         if fpt_path.exists() {
-            spi_chip = "FPTW64 已运行，但未解析到芯片型号（展开下方原始输出查看）".to_string();
-            let mut cmd = new_fpt_command(&fpt_path);
-            cmd.arg("-I");
-            match run_with_timeout(cmd, FPT_TIMEOUT) {
-                Ok(out) => {
-                    raw_fpt_output = format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&out.stdout),
-                        String::from_utf8_lossy(&out.stderr)
-                    )
-                    .trim()
-                    .to_string();
-                    let (parsed_spi, parsed_sz, parsed_disp, parsed_me) =
-                        parse_fpt_info_output(&raw_fpt_output);
-                    if let Some(s) = parsed_spi {
-                        spi_chip = s;
-                    }
-                    spi_size_bytes = parsed_sz;
-                    spi_chip_display = parsed_disp;
-                    if let Some(m) = parsed_me {
-                        me_version = m;
-                    }
-
-                    if let Some((code, diag)) =
-                        classify_fpt_error(&raw_fpt_output, out.status.success())
-                    {
-                        fpt_error_code = Some(code.to_string());
-                        fpt_diagnosis = Some(diag);
-                    }
-
-                    let lower_all = raw_fpt_output.to_lowercase();
-                    if fpt_error_code.as_deref() == Some("ERROR_103") {
-                        me_status = "UNKNOWN".to_string();
-                        spi_chip = "未识别的 SPI 芯片（Error 103，fparts.txt 未收录）".to_string();
-                    } else if fpt_error_code.as_deref() == Some("ERROR_284") {
-                        me_status = "UNKNOWN".to_string();
-                        spi_chip = "需要以管理员身份运行（Error 284）".to_string();
-                    } else if fpt_error_code.as_deref() == Some("ERROR_280_LOCKED") {
-                        me_status = "FD_LOCKED".to_string();
-                    } else if out.status.success()
-                        && (lower_all.contains("fpt operation passed")
-                            || lower_all.contains("fw version")
-                            || lower_all.contains("me version")
-                            || lower_all.contains("me code versions"))
-                    {
-                        me_status = "UNLOCKED".to_string();
-                    }
-
-                    if !out.status.success()
-                        && !matches!(
-                            fpt_error_code.as_deref(),
-                            Some("ERROR_103") | Some("ERROR_284")
-                        )
-                    {
-                        let err_line = raw_fpt_output
-                            .lines()
-                            .map(str::trim)
-                            .find(|l| l.to_lowercase().contains("error"));
-                        spi_chip = match err_line {
-                            Some(msg) => format!("FPTW64 读取失败：{}", msg),
-                            None => "FPTW64 读取失败（展开下方原始输出查看）".to_string(),
-                        };
-                    }
-                }
-                Err(e) => {
-                    raw_fpt_output = format!("FPT -I 读取失败: {}", e);
-                    spi_chip = format!("FPTW64 启动失败：{}", e);
-                }
-            }
-
-            if fpt_error_code.as_deref() == Some("ERROR_103") {
-                raw_fpt_output.push_str(
-                    "\n[跳过 -D] 因 Error 103（SPI 芯片未收录到 fparts.txt），已跳过必然失败的 -D 读取。",
+            let guard = system_guard::inspect_system_guard();
+            if let Some(reason) = system_guard::fpt_driver_block_reason(&guard) {
+                fpt_error_code = Some("DRIVER_BLOCKED".to_string());
+                fpt_diagnosis = Some(format!(
+                    "已自动跳过 FPTW64 调用（避免触发系统驱动拦截弹窗）：{}。请先在下方「内核隔离前置体检」面板点击「临时关闭内核隔离」并重启 Windows，或改用 FreeDOS U 盘刷写。",
+                    reason
+                ));
+                spi_chip = "已跳过 SPI 检测（系统已开启内核隔离/驱动阻止列表）".to_string();
+                me_status = "UNKNOWN".to_string();
+                raw_fpt_output = format!(
+                    "[前置拦截] 检测到 {}，为避免触发 Windows「无法加载 pmxdrv.sys」弹窗，已跳过 FPTW64 -I 与 -D 调用。\n处理方式：在「内核隔离前置体检」面板点击「临时关闭内核隔离」并重启，完成后可按快照一键恢复；或改用 FreeDOS U 盘刷写。",
+                    reason
                 );
             } else {
-            let probe_dir = data_root().join("probe");
-            let _ = fs::create_dir_all(&probe_dir);
-            let dump = probe_dir.join("current_bios.bin");
-            let _ = fs::remove_file(&dump);
-            let mut c2 = new_fpt_command(&fpt_path);
-            c2.arg("-D")
-                .arg(fpt_short_arg_path(&fpt_path, &dump))
-                .arg("-BIOS");
-            emit_operation_progress(
-                &app_for_job,
-                "probe",
-                "只读硬件检测",
-                3,
-                4,
-                None,
-                "3/4 FPTW64 -D 只读读取本机 BIOS（用于 $FID 与特性分析）…",
-            );
-            match run_with_timeout_progress(c2, FPT_TIMEOUT, &dump, |bytes| {
-                emit_operation_progress(
-                    &app_for_job,
-                    "probe",
-                    "只读硬件检测",
-                    3,
-                    4,
-                    None,
-                    format!(
-                        "3/4 FPTW64 -D 只读读取本机 BIOS… 已读取 {:.1} MB",
-                        bytes as f64 / 1_048_576.0
-                    ),
-                );
-            }) {
-                Ok(out) => {
-                    if out.status.success() && dump.exists() {
-                        if let Ok(bytes) = fs::read(&dump) {
-                            if !is_blank_rom(&bytes) {
-                                if let Some((f, off)) = extract_ami_fid(&bytes) {
-                                    fid = Some(f);
-                                    fid_offset_hex = Some(off);
-                                } else {
-                                    raw_fpt_output.push_str("\n[FID 探测] -D 成功但未检出唯一 $FID");
-                                }
-                                let dump_str = dump.display().to_string();
-                                probe_dump_path = Some(dump_str.clone());
-                                if let Ok(info) = inspect_rom_detail_impl(&dump_str) {
-                                    current_bios_has_306f2 = Some(info.has_306f2);
-                                    current_bios_turbo_summary =
-                                        Some(format_current_bios_turbo(&info));
-                                    current_bios_rebar_mode = Some(info.features.rebar_mode);
-                                }
-                            } else {
-                                let _ = fs::remove_file(&dump);
-                            }
+                spi_chip = "FPTW64 已运行，但未解析到芯片型号（展开下方原始输出查看）".to_string();
+                let mut fpt_info_ok = false;
+                let mut cmd = new_fpt_command(&fpt_path);
+                cmd.arg("-I");
+                match run_with_timeout(cmd, FPT_TIMEOUT) {
+                    Ok(out) => {
+                        fpt_info_ok = out.status.success();
+                        raw_fpt_output = format!(
+                            "{}\n{}",
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        )
+                        .trim()
+                        .to_string();
+                        let (parsed_spi, parsed_sz, parsed_disp, parsed_me) =
+                            parse_fpt_info_output(&raw_fpt_output);
+                        if let Some(s) = parsed_spi {
+                            spi_chip = s;
                         }
-                    } else {
-                        let s_out = String::from_utf8_lossy(&out.stdout);
-                        let s_err = String::from_utf8_lossy(&out.stderr);
-                        raw_fpt_output.push_str(&format!(
-                            "\n[FID 探测 -D -BIOS 失败]\n{}\n{}",
-                            s_out.trim(),
-                            s_err.trim()
-                        ));
+                        spi_size_bytes = parsed_sz;
+                        spi_chip_display = parsed_disp;
+                        if let Some(m) = parsed_me {
+                            me_version = m;
+                        }
+
+                        if let Some((code, diag)) =
+                            classify_fpt_error(&raw_fpt_output, out.status.success())
+                        {
+                            fpt_error_code = Some(code.to_string());
+                            fpt_diagnosis = Some(diag);
+                        }
+
+                        let lower_all = raw_fpt_output.to_lowercase();
+                        if fpt_error_code.as_deref() == Some("ERROR_103") {
+                            me_status = "UNKNOWN".to_string();
+                            spi_chip = "未识别的 SPI 芯片（Error 103，fparts.txt 未收录）".to_string();
+                        } else if fpt_error_code.as_deref() == Some("ERROR_284") {
+                            me_status = "UNKNOWN".to_string();
+                            spi_chip = "需要以管理员身份运行（Error 284）".to_string();
+                        } else if fpt_error_code.as_deref() == Some("ERROR_280_LOCKED") {
+                            me_status = "FD_LOCKED".to_string();
+                        } else if out.status.success()
+                            && (lower_all.contains("fpt operation passed")
+                                || lower_all.contains("fw version")
+                                || lower_all.contains("me version")
+                                || lower_all.contains("me code versions"))
+                        {
+                            me_status = "UNLOCKED".to_string();
+                        }
+
+                        if !out.status.success()
+                            && !matches!(
+                                fpt_error_code.as_deref(),
+                                Some("ERROR_103") | Some("ERROR_284")
+                            )
+                        {
+                            let err_line = raw_fpt_output
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| l.to_lowercase().contains("error"));
+                            spi_chip = match err_line {
+                                Some(msg) => format!("FPTW64 读取失败：{}", msg),
+                                None => "FPTW64 读取失败（展开下方原始输出查看）".to_string(),
+                            };
+                        }
+                    }
+                    Err(e) => {
+                        raw_fpt_output = format!("FPT -I 读取失败: {}", e);
+                        spi_chip = format!("FPTW64 启动失败：{}", e);
                     }
                 }
-                Err(e) => {
-                    raw_fpt_output.push_str(&format!("\n[FID 探测 -D -BIOS 执行异常] {}", e));
+
+                if fpt_error_code.as_deref() == Some("ERROR_103") {
+                    raw_fpt_output.push_str(
+                        "\n[跳过 -D] 因 Error 103（SPI 芯片未收录到 fparts.txt），已跳过必然失败的 -D 读取。",
+                    );
+                } else if !fpt_info_ok
+                    || matches!(
+                        fpt_error_code.as_deref(),
+                        Some("ERROR_284" | "DRIVER_BLOCKED")
+                    )
+                {
+                    raw_fpt_output.push_str(
+                        "\n[跳过 -D] 因 FPTW64 -I 未成功或驱动被拦截，已跳过必然失败的 -D 读取（避免重复触发系统驱动弹窗）。",
+                    );
+                } else {
+                    let probe_dir = data_root().join("probe");
+                    let _ = fs::create_dir_all(&probe_dir);
+                    let dump = probe_dir.join("current_bios.bin");
+                    let _ = fs::remove_file(&dump);
+                    let mut c2 = new_fpt_command(&fpt_path);
+                    c2.arg("-D")
+                        .arg(fpt_short_arg_path(&fpt_path, &dump))
+                        .arg("-BIOS");
+                    emit_operation_progress(
+                        &app_for_job,
+                        "probe",
+                        "只读硬件检测",
+                        3,
+                        4,
+                        None,
+                        "3/4 FPTW64 -D 只读读取本机 BIOS（用于 $FID 与特性分析）…",
+                    );
+                    match run_with_timeout_progress(c2, FPT_TIMEOUT, &dump, |bytes| {
+                        emit_operation_progress(
+                            &app_for_job,
+                            "probe",
+                            "只读硬件检测",
+                            3,
+                            4,
+                            None,
+                            format!(
+                                "3/4 FPTW64 -D 只读读取本机 BIOS… 已读取 {:.1} MB",
+                                bytes as f64 / 1_048_576.0
+                            ),
+                        );
+                    }) {
+                        Ok(out) => {
+                            if out.status.success() && dump.exists() {
+                                if let Ok(bytes) = fs::read(&dump) {
+                                    if !is_blank_rom(&bytes) {
+                                        if let Some((f, off)) = extract_ami_fid(&bytes) {
+                                            fid = Some(f);
+                                            fid_offset_hex = Some(off);
+                                        } else {
+                                            raw_fpt_output.push_str("\n[FID 探测] -D 成功但未检出唯一 $FID");
+                                        }
+                                        let dump_str = dump.display().to_string();
+                                        probe_dump_path = Some(dump_str.clone());
+                                        if let Ok(info) = inspect_rom_detail_impl(&dump_str) {
+                                            current_bios_has_306f2 = Some(info.has_306f2);
+                                            current_bios_turbo_summary =
+                                                Some(format_current_bios_turbo(&info));
+                                            current_bios_rebar_mode = Some(info.features.rebar_mode);
+                                        }
+                                    } else {
+                                        let _ = fs::remove_file(&dump);
+                                    }
+                                }
+                            } else {
+                                let s_out = String::from_utf8_lossy(&out.stdout);
+                                let s_err = String::from_utf8_lossy(&out.stderr);
+                                raw_fpt_output.push_str(&format!(
+                                    "\n[FID 探测 -D -BIOS 失败]\n{}\n{}",
+                                    s_out.trim(),
+                                    s_err.trim()
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            raw_fpt_output.push_str(&format!("\n[FID 探测 -D -BIOS 执行异常] {}", e));
+                        }
+                    }
                 }
-            }
             }
         }
 
@@ -1483,6 +1524,17 @@ pub async fn backup_original_bios(
     let scope_for_job = scope.clone();
 
     let backup_view = tauri::async_runtime::spawn_blocking(move || -> Result<BackupProofView, GateError> {
+        let guard = system_guard::inspect_system_guard();
+        if let Some(reason) = system_guard::fpt_driver_block_reason(&guard) {
+            return Err(GateError::with_detail(
+                "driver_blocked",
+                "已阻止调用 FPTW64：当前系统开启了内核隔离或易受攻击驱动阻止列表",
+                format!(
+                    "检测到 {}，直接调用会触发 Windows 拦截 pmxdrv.sys 弹窗。请先在「01 只读检测」页的「内核隔离前置体检」面板点击「临时关闭内核隔离」并重启，或改用 FreeDOS U 盘刷写。",
+                    reason
+                ),
+            ));
+        }
         let bak_dir = data_root().join("bak");
         fs::create_dir_all(&bak_dir)
             .map_err(|e| GateError::with_detail("backup_io", "无法创建 bak/ 目录", e.to_string()))?;
@@ -1835,6 +1887,17 @@ pub async fn execute_guarded_flash(
     let app_for_job = app.clone();
     let job_result = tauri::async_runtime::spawn_blocking(
         move || -> Result<(FlashOutcomeView, Option<String>), GateError> {
+            let guard = system_guard::inspect_system_guard();
+            if let Some(reason) = system_guard::fpt_driver_block_reason(&guard) {
+                return Err(GateError::with_detail(
+                    "driver_blocked",
+                    "已阻止调用 FPTW64：当前系统开启了内核隔离或易受攻击驱动阻止列表",
+                    format!(
+                        "检测到 {}，直接调用会触发 Windows 拦截 pmxdrv.sys 弹窗。请先在「01 只读检测」页的「内核隔离前置体检」面板点击「临时关闭内核隔离」并重启，或改用 FreeDOS U 盘刷写。",
+                        reason
+                    ),
+                ));
+            }
             let fpt_meta_len = fs::metadata(&fpt_path).map(|m| m.len()).unwrap_or(0);
             if fpt_meta_len < 100_000 {
                 return Err(GateError::new(
@@ -2930,9 +2993,11 @@ FPT Operation Passed
 
     #[test]
     fn classify_fpt_error_detects_known_signatures() {
-        let (code, diag) =
-            classify_fpt_error("Error 103: There are no supported SPI flash devices installed.", false)
-                .expect("should match error 103");
+        let (code, diag) = classify_fpt_error(
+            "Error 103: There are no supported SPI flash devices installed.",
+            false,
+        )
+        .expect("should match error 103");
         assert_eq!(code, "ERROR_103");
         assert!(diag.contains("fparts.txt"));
 
@@ -2946,6 +3011,11 @@ FPT Operation Passed
         );
         assert_eq!(
             classify_fpt_error("Error 201: Unable to load driver pmxdrv.sys", false).map(|x| x.0),
+            Some("DRIVER_BLOCKED")
+        );
+        assert_eq!(
+            classify_fpt_error("Windows error 1275: driver was blocked from loading", false)
+                .map(|x| x.0),
             Some("DRIVER_BLOCKED")
         );
         assert!(classify_fpt_error("FPT Operation Passed", true).is_none());
