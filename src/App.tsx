@@ -730,6 +730,9 @@ export default function App() {
       `SnowMod 助手 v${env?.appVersion ?? '0.5.0-beta'}`,
       probe ? `主板: ${probe.vendor} ${probe.boardModel} | $FID: ${probe.fid ?? '-'} | 内存: ${probe.memorySummary}` : '',
       probe ? `CPU: ${probe.cpuModel} (${probe.socketCount} 路) | ME: ${probe.meVersion} (${probe.meStatus})` : '',
+      probe
+        ? `显卡: ${(probe.gpus ?? []).filter((g) => !g.isVirtual).map((g) => g.name).join(' / ') || '未检出'} | 引导: ${probe.firmwareType} / ${probe.systemDiskStyle}${probe.presetRecommendation ? ` | 推荐预设: ${probe.presetRecommendation.recommendedPreset} (${probe.presetRecommendation.confidence})` : ''}`
+        : '',
       snap.artifact ? `目标固件: ${snap.artifact.fileName} (${snap.artifact.imageKind}, SHA-256 ${shortHash(snap.artifact.sha256)})` : '',
       snap.backup ? `备份: ${snap.backup.path} (${snap.backup.scope})` : '',
       snap.flash ? `刷写结果: success=${snap.flash.success}, verified=${snap.flash.verified}` : '',
@@ -1055,6 +1058,24 @@ export default function App() {
                           <div>
                             <div className="text-slate-500">内存规格</div>
                             <div>{probe.memorySummary}</div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">显卡（物理）</div>
+                            <div>
+                              {(probe.gpus ?? [])
+                                .filter((g) => !g.isVirtual)
+                                .map((g) => g.name)
+                                .join(' / ') || '未检测到有效物理显卡'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-500">启动模式 / 系统盘</div>
+                            <div className="font-mono">
+                              {probe.firmwareType === 'LEGACY'
+                                ? 'Legacy'
+                                : probe.firmwareType || 'UNKNOWN'}{' '}
+                              · {probe.systemDiskStyle || 'UNKNOWN'}
+                            </div>
                           </div>
                           <div>
                             <div className="text-slate-500">检测时间</div>
@@ -1528,45 +1549,106 @@ export default function App() {
                       )}
                       {selectedBoard && (
                         <div className="mt-3 space-y-3">
-                          {groupBoardVariants(selectedBoard.variants).map((grp) => (
+                          {probe?.presetRecommendation && (
+                            <div
+                              className={
+                                'rounded-md border px-3 py-2 text-xs ' +
+                                (probe.presetRecommendation.recommendedPreset === 'DEF'
+                                  ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                                  : 'border-emerald-200 bg-emerald-50/80 text-emerald-950')
+                              }
+                            >
+                              <div className="font-semibold">
+                                {probe.presetRecommendation.headline}
+                              </div>
+                              {probe.presetRecommendation.reasons.length > 0 && (
+                                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] opacity-90">
+                                  {probe.presetRecommendation.reasons.map((r) => (
+                                    <li key={r}>{r}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {probe.presetRecommendation.warnings.length > 0 && (
+                                <ul className="mt-1 space-y-0.5 text-[11px] text-amber-900">
+                                  {probe.presetRecommendation.warnings.map((w) => (
+                                    <li key={w}>提示：{w}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+                          {groupBoardVariants(
+                            selectedBoard.variants,
+                            probe?.presetRecommendation
+                          ).map((grp) => (
                             <div key={grp.key} className="space-y-1.5">
                               <div className="flex flex-wrap items-baseline gap-2">
                                 <span className="font-semibold text-slate-800">{grp.title}</span>
                                 <span className="text-[11px] text-slate-500">{grp.subtitle}</span>
                               </div>
                               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                                {grp.items.map(({ variant, title, hint, badges }) => (
-                                  <button
-                                    key={variant.name}
-                                    type="button"
-                                    disabled={!!busy}
-                                    onClick={() =>
-                                      handleDownloadVariant(selectedBoard.id, variant.name, variant.size)
-                                    }
-                                    className="flex flex-col items-start rounded-md border border-blue-200 bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50"
-                                  >
-                                    <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
-                                      <span className="font-semibold text-slate-900">{title}</span>
-                                      <div className="flex flex-wrap gap-1">
-                                        {badges.map((badge) => (
-                                          <span
-                                            key={badge.text}
-                                            className={
-                                              'rounded px-1.5 py-0.5 text-[10px] font-medium ' +
-                                              BADGE_STYLE[badge.tone]
-                                            }
-                                          >
-                                            {badge.text}
-                                          </span>
-                                        ))}
+                                {grp.items.map(
+                                  ({
+                                    variant,
+                                    title,
+                                    hint,
+                                    badges,
+                                    isDefault,
+                                    isRecommendedForMachine,
+                                  }) => (
+                                    <button
+                                      key={variant.name}
+                                      type="button"
+                                      disabled={!!busy}
+                                      onClick={() => {
+                                        const rec = probe?.presetRecommendation;
+                                        if (
+                                          rec &&
+                                          rec.recommendedPreset === 'DEF' &&
+                                          rec.confidence === 'HIGH' &&
+                                          !isDefault
+                                        ) {
+                                          const ok = window.confirm(
+                                            `本机检测到高风险条件：\n${rec.reasons.join('\n')}\n\n甜点版默认关闭 CSM，刷入后可能导致黑屏或进不去系统。\n仍要继续下载甜点版「${variant.name}」吗？`
+                                          );
+                                          if (!ok) return;
+                                        }
+                                        handleDownloadVariant(
+                                          selectedBoard.id,
+                                          variant.name,
+                                          variant.size
+                                        );
+                                      }}
+                                      className={
+                                        'flex flex-col items-start rounded-md border bg-white px-3 py-2 text-left transition hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-50 ' +
+                                        (isRecommendedForMachine
+                                          ? 'border-emerald-400 ring-1 ring-emerald-200'
+                                          : 'border-blue-200')
+                                      }
+                                    >
+                                      <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                                        <span className="font-semibold text-slate-900">{title}</span>
+                                        <div className="flex flex-wrap gap-1">
+                                          {badges.map((badge) => (
+                                            <span
+                                              key={badge.text}
+                                              className={
+                                                'rounded px-1.5 py-0.5 text-[10px] font-medium ' +
+                                                BADGE_STYLE[badge.tone]
+                                              }
+                                            >
+                                              {badge.text}
+                                            </span>
+                                          ))}
+                                        </div>
                                       </div>
-                                    </div>
-                                    <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
-                                    <div className="mt-1 font-mono text-[11px] text-slate-400">
-                                      {variant.name} · {formatBytes(variant.size)}
-                                    </div>
-                                  </button>
-                                ))}
+                                      <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
+                                      <div className="mt-1 font-mono text-[11px] text-slate-400">
+                                        {variant.name} · {formatBytes(variant.size)}
+                                      </div>
+                                    </button>
+                                  )
+                                )}
                               </div>
                             </div>
                           ))}

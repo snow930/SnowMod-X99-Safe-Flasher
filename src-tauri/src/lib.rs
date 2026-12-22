@@ -3,6 +3,7 @@ mod bios_inspect;
 mod bios_logo;
 mod bios_setup;
 mod github_mirror;
+mod gpu_preset;
 mod guardrails;
 mod manifest;
 mod microcode;

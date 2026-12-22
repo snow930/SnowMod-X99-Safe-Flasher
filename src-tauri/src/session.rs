@@ -3,6 +3,7 @@
 //! All facts that a flash is allowed to depend on live here in Rust. The frontend only
 //! renders the `Snapshot`; it never supplies `detected_fid`, `me_locked` or hashes.
 
+use crate::gpu_preset::{GpuInfo, PresetRecommendation};
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
@@ -19,6 +20,12 @@ pub struct HardwareProbeResult {
     pub topology: String,
     pub memory_summary: String,
     pub memory_type: Option<String>,
+    pub gpus: Vec<GpuInfo>,
+    /// UEFI | LEGACY | UNKNOWN
+    pub firmware_type: String,
+    /// GPT | MBR | UNKNOWN
+    pub system_disk_style: String,
+    pub preset_recommendation: Option<PresetRecommendation>,
     pub windows_version: String,
     pub spi_chip: String,
     pub spi_size_bytes: Option<u64>,

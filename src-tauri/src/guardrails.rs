@@ -5,6 +5,7 @@
 //! the frontend anymore.
 
 use crate::bios_inspect::inspect_rom_detail_impl;
+use crate::gpu_preset::{self, GpuInfo};
 use crate::manifest::{self, Manifest};
 use crate::microcode::{self, MicrocodeStatus, TurboSampleResult};
 use crate::session::{
@@ -964,6 +965,28 @@ $memDesc = if ($memType -ne "") {
   "${ramGb} GB（代数未知）"
 }
 $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, BuildNumber
+$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+  @{
+    name = "$($_.Name)".Trim()
+    pnpDeviceId = "$($_.PNPDeviceID)".Trim()
+    driverVersion = "$($_.DriverVersion)".Trim()
+  }
+})
+$fwType = "UNKNOWN"
+try {
+  $peFw = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control" -Name "PEFirmwareType" -ErrorAction Stop).PEFirmwareType
+  if ($peFw -eq 2) { $fwType = "UEFI" }
+  elseif ($peFw -eq 1) { $fwType = "LEGACY" }
+} catch {}
+$diskStyle = "UNKNOWN"
+try {
+  $sysLetter = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd(':') } else { "C" }
+  $sysDisk = Get-Partition -DriveLetter $sysLetter -ErrorAction Stop | Get-Disk -ErrorAction Stop | Select-Object -First 1 PartitionStyle
+  if ($sysDisk -and $sysDisk.PartitionStyle) {
+    $psText = "$($sysDisk.PartitionStyle)".Trim().ToUpper()
+    if ($psText -eq "GPT" -or $psText -eq "MBR") { $diskStyle = $psText }
+  }
+} catch {}
 @{
   vendor = "$($board.Manufacturer)".Trim()
   boardModel = "$($board.Product)".Trim()
@@ -974,7 +997,10 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
   memoryType = $memType
   memorySummary = $memDesc
   windowsVersion = "$($os.Caption) (Build $($os.BuildNumber))".Trim()
-} | ConvertTo-Json -Compress
+  gpus = $gpus
+  firmwareType = $fwType
+  systemDiskStyle = $diskStyle
+} | ConvertTo-Json -Depth 4 -Compress
 "#;
 
         let json_text = run_hidden_powershell(ps_script).unwrap_or_else(|_| "{}".to_string());
@@ -1025,6 +1051,44 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
             .as_str()
             .unwrap_or("Windows")
             .to_string();
+        let raw_gpu_items: Vec<&serde_json::Value> = match &parsed["gpus"] {
+            serde_json::Value::Array(arr) => arr.iter().collect(),
+            serde_json::Value::Object(_) => vec![&parsed["gpus"]],
+            _ => Vec::new(),
+        };
+        let gpus: Vec<GpuInfo> = raw_gpu_items
+            .into_iter()
+            .filter_map(|item| {
+                let name = item["name"].as_str().map(str::trim).unwrap_or("");
+                let pnp = item["pnpDeviceId"].as_str().map(str::trim).unwrap_or("");
+                if name.is_empty() && pnp.is_empty() {
+                    return None;
+                }
+                let drv = item["driverVersion"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                Some(gpu_preset::classify_gpu(name, pnp, drv))
+            })
+            .collect();
+        let firmware_type = parsed["firmwareType"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+        let system_disk_style = parsed["systemDiskStyle"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_else(|| "UNKNOWN".to_string());
+        let preset_recommendation = Some(gpu_preset::recommend_preset(
+            &gpus,
+            &firmware_type,
+            &system_disk_style,
+        ));
 
         emit_operation_progress(
             &app_for_job,
@@ -1218,6 +1282,10 @@ $os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1 Caption, Bu
             topology,
             memory_summary,
             memory_type,
+            gpus,
+            firmware_type,
+            system_disk_style,
+            preset_recommendation,
             windows_version,
             spi_chip,
             spi_size_bytes,

@@ -5,6 +5,32 @@ export interface GateView {
   detail: string;
 }
 
+export interface GpuInfo {
+  name: string;
+  pnpDeviceId: string;
+  vendorId: string | null;
+  deviceId: string | null;
+  driverVersion: string | null;
+  isVirtual: boolean;
+  tier:
+    | 'MODERN_GOP'
+    | 'INTEL_ARC'
+    | 'LEGACY_NO_GOP'
+    | 'MINING_OR_COMPUTE'
+    | 'GRAY_ZONE'
+    | 'UNKNOWN'
+    | string;
+  note: string | null;
+}
+
+export interface PresetRecommendation {
+  recommendedPreset: 'SWEET' | 'DEF' | string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW' | string;
+  headline: string;
+  reasons: string[];
+  warnings: string[];
+}
+
 export interface HardwareProbe {
   vendor: string;
   boardModel: string;
@@ -15,6 +41,10 @@ export interface HardwareProbe {
   topology: string;
   memorySummary: string;
   memoryType: string | null;
+  gpus: GpuInfo[];
+  firmwareType: 'UEFI' | 'LEGACY' | 'UNKNOWN' | string;
+  systemDiskStyle: 'GPT' | 'MBR' | 'UNKNOWN' | string;
+  presetRecommendation: PresetRecommendation | null;
   windowsVersion: string;
   spiChip: string;
   spiSizeBytes: number | null;

@@ -1,4 +1,4 @@
-import type { ManifestVariant } from '../types/session';
+import type { ManifestVariant, PresetRecommendation } from '../types/session';
 
 export interface VariantBadge {
   text: string;
@@ -12,6 +12,8 @@ export interface VariantDisplay {
   hint: string;
   badges: VariantBadge[];
   sortKey: number;
+  isDefault: boolean;
+  isRecommendedForMachine: boolean;
 }
 
 export interface VariantGroup {
@@ -24,7 +26,8 @@ export interface VariantGroup {
 function classifyVariant(
   variant: ManifestVariant,
   hasNative: boolean,
-  hasEnglish: boolean
+  hasEnglish: boolean,
+  recommendation?: PresetRecommendation | null
 ): VariantDisplay {
   const name = variant.name;
   const isFullRom =
@@ -70,14 +73,38 @@ function classifyVariant(
     hint = '开 CSM · 关 Above 4G / ReBAR · 老显卡 / 无 GOP 卡防黑屏';
   }
 
+  const recPreset = recommendation?.recommendedPreset;
   const badges: VariantBadge[] = [];
+  let isRecommendedForMachine = false;
+
   if (!isFullRom) {
-    if (hasNative) {
-      if (isNative && !isDefault) {
-        badges.push({ text: '推荐 · 免工具 ReBAR', tone: 'emerald' });
+    if (recPreset === 'DEF') {
+      const isPrimaryDef = hasNative ? isNative && isDefault : isDefault;
+      if (isPrimaryDef && !isEnglish) {
+        badges.push({ text: '本机推荐', tone: 'emerald' });
+        isRecommendedForMachine = true;
+      } else if (!isDefault) {
+        badges.push({ text: '需 UEFI/GOP', tone: 'amber' });
       }
-    } else if (variant.role === 'bios_8m_primary') {
-      badges.push({ text: '推荐', tone: 'emerald' });
+    } else if (recPreset === 'SWEET') {
+      const isPrimarySweet = hasNative
+        ? isNative && !isDefault
+        : variant.role === 'bios_8m_primary' || !isDefault;
+      if (isPrimarySweet && !isEnglish) {
+        badges.push({
+          text: hasNative ? '本机推荐 · 免工具 ReBAR' : '本机推荐',
+          tone: 'emerald',
+        });
+        isRecommendedForMachine = true;
+      }
+    } else {
+      if (hasNative) {
+        if (isNative && !isDefault) {
+          badges.push({ text: '推荐 · 免工具 ReBAR', tone: 'emerald' });
+        }
+      } else if (variant.role === 'bios_8m_primary') {
+        badges.push({ text: '推荐', tone: 'emerald' });
+      }
     }
   }
   if (isEnglish) {
@@ -94,7 +121,8 @@ function classifyVariant(
 
   const langRank = isEnglish ? 100 : 0;
   const rebarRank = hasNative ? (isNative ? 0 : 20) : 0;
-  const presetRank = isDefault ? 10 : 0;
+  const presetRank =
+    recPreset === 'DEF' ? (isDefault ? 0 : 10) : isDefault ? 10 : 0;
 
   return {
     variant,
@@ -103,15 +131,20 @@ function classifyVariant(
     hint,
     badges,
     sortKey: langRank + rebarRank + presetRank,
+    isDefault,
+    isRecommendedForMachine,
   };
 }
 
-export function groupBoardVariants(variants: ManifestVariant[]): VariantGroup[] {
+export function groupBoardVariants(
+  variants: ManifestVariant[],
+  recommendation?: PresetRecommendation | null
+): VariantGroup[] {
   const hasNative = variants.some((v) => /_NATIVE(?=[._]|$)/i.test(v.name));
   const hasEnglish = variants.some((v) => /EN(?=[._]|$)/i.test(v.name));
 
   const items = variants
-    .map((v) => classifyVariant(v, hasNative, hasEnglish))
+    .map((v) => classifyVariant(v, hasNative, hasEnglish, recommendation))
     .sort((a, b) => a.sortKey - b.sortKey || a.variant.name.localeCompare(b.variant.name));
 
   const bios8m = items.filter((item) => item.group === 'bios_8m');
